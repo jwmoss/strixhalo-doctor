@@ -191,18 +191,45 @@ func podmanPorts(v any) []string {
 	return out
 }
 
+func envWithout(keys ...string) []string {
+	remove := map[string]bool{}
+	for _, key := range keys {
+		remove[key] = true
+	}
+	out := []string{}
+	for _, item := range os.Environ() {
+		k, _, _ := strings.Cut(item, "=")
+		if !remove[k] {
+			out = append(out, item)
+		}
+	}
+	return out
+}
+
+func runEnv(args []string, timeout time.Duration, env []string) shell.Result {
+	return shell.RunEnv(args, timeout, env, "")
+}
+
 func collectPodman(out map[string]any, status *model.CollectorStatus) (bool, bool) {
 	installed := shell.Which("podman")
 	out["podman_installed"] = installed
 	if !installed {
 		return false, false
 	}
+	if os.Getenv("CONTAINER_HOST") != "" || os.Getenv("CONTAINER_CONNECTION") != "" {
+		out["podman_reachable"] = false
+		out["podman_remote_skipped"] = true
+		status.Errors = append(status.Errors, "podman endpoint skipped: CONTAINER_HOST or CONTAINER_CONNECTION selects a remote connection; use local Podman")
+		return true, false
+	}
+	podmanEnv := envWithout("CONTAINER_HOST", "CONTAINER_CONNECTION")
+	podmanBase := []string{"podman", "--remote=false"}
 	reachable := false
 	ver := shell.Run([]string{"podman", "--version"}, 5*time.Second)
 	if ver.OK {
 		out["podman_version"] = strings.TrimSpace(ver.Stdout)
 	}
-	info := shell.Run([]string{"podman", "info", "--format", "json"}, 8*time.Second)
+	info := runEnv(append(append([]string{}, podmanBase...), "info", "--format", "json"), 8*time.Second, podmanEnv)
 	if info.OK {
 		var parsed map[string]any
 		if err := json.Unmarshal([]byte(info.Stdout), &parsed); err == nil {
@@ -229,7 +256,7 @@ func collectPodman(out map[string]any, status *model.CollectorStatus) (bool, boo
 	}
 
 	containers := []map[string]any{}
-	ps := shell.Run([]string{"podman", "ps", "--format", "json"}, 8*time.Second)
+	ps := runEnv(append(append([]string{}, podmanBase...), "ps", "--format", "json"), 8*time.Second, podmanEnv)
 	if !ps.OK {
 		status.Errors = append(status.Errors, "podman ps: "+ps.Error)
 		out["containers"] = containers
@@ -267,7 +294,7 @@ func collectPodman(out map[string]any, status *model.CollectorStatus) (bool, boo
 		privileged := false
 		envList := []string{}
 		if id != "" {
-			ins := shell.Run([]string{"podman", "inspect", id}, 8*time.Second)
+			ins := runEnv(append(append([]string{}, podmanBase...), "inspect", id), 8*time.Second, podmanEnv)
 			if ins.OK {
 				var arr []any
 				if err := json.Unmarshal([]byte(ins.Stdout), &arr); err == nil && len(arr) > 0 {
@@ -346,7 +373,8 @@ func collectDocker(out map[string]any, status *model.CollectorStatus) (bool, boo
 		return true, false
 	}
 	base := []string{"docker", "--host", endpoint}
-	ver := shell.Run(append(append([]string{}, base...), "version", "--format", "{{json .}}"), 5*time.Second)
+	dockerEnv := envWithout("DOCKER_HOST", "DOCKER_CONTEXT", "DOCKER_TLS", "DOCKER_TLS_VERIFY", "DOCKER_CERT_PATH")
+	ver := runEnv(append(append([]string{}, base...), "version", "--format", "{{json .}}"), 5*time.Second, dockerEnv)
 	reachable := ver.OK
 	out["docker_reachable"] = reachable
 	if ver.OK {
@@ -362,7 +390,7 @@ func collectDocker(out map[string]any, status *model.CollectorStatus) (bool, boo
 	if !reachable {
 		return true, false
 	}
-	info := shell.Run(append(append([]string{}, base...), "info", "--format", "{{json .}}"), 5*time.Second)
+	info := runEnv(append(append([]string{}, base...), "info", "--format", "{{json .}}"), 5*time.Second, dockerEnv)
 	if info.OK {
 		var parsed map[string]any
 		if err := json.Unmarshal([]byte(info.Stdout), &parsed); err == nil {
@@ -382,7 +410,7 @@ func collectDocker(out map[string]any, status *model.CollectorStatus) (bool, boo
 		status.Errors = append(status.Errors, "docker info: "+info.Error)
 	}
 	containers := []map[string]any{}
-	ps := shell.Run(append(append([]string{}, base...), "ps", "--format", "{{json .}}"), 5*time.Second)
+	ps := runEnv(append(append([]string{}, base...), "ps", "--format", "{{json .}}"), 5*time.Second, dockerEnv)
 	if !ps.OK {
 		status.Errors = append(status.Errors, "docker ps: "+ps.Error)
 		out["containers"] = containers
@@ -409,14 +437,18 @@ func collectDocker(out map[string]any, status *model.CollectorStatus) (bool, boo
 		privileged := false
 		envList := []string{}
 		if id != "" {
-			ins := shell.Run(append(append([]string{}, base...), "inspect", id), 5*time.Second)
+			ins := runEnv(append(append([]string{}, base...), "inspect", id), 5*time.Second, dockerEnv)
 			if ins.OK {
 				var arr []any
 				if err := json.Unmarshal([]byte(ins.Stdout), &arr); err == nil && len(arr) > 0 {
 					obj := asMap(arr[0])
 					name = strings.TrimPrefix(asString(obj["Name"]), "/")
-					image = asString(obj["Image"])
 					cfg := asMap(obj["Config"])
+					if cfgImage := asString(cfg["Image"]); cfgImage != "" {
+						image = cfgImage
+					} else if image == "" {
+						image = asString(obj["Image"])
+					}
 					envList = stringSlice(cfg["Env"])
 					createArgs = stringSlice(cfg["Cmd"])
 					hostCfg := asMap(obj["HostConfig"])
@@ -482,10 +514,20 @@ func CollectContainer() (map[string]any, model.CollectorStatus) {
 	}
 	runtimes := map[string]bool{}
 	podmanInstalled, podmanReachable := collectPodman(out, &status)
+	podmanContainers := []map[string]any{}
+	if c, ok := out["containers"].([]map[string]any); ok {
+		podmanContainers = c
+	}
+	delete(out, "containers")
 	if podmanInstalled {
 		runtimes["podman"] = true
 	}
 	dockerInstalled, dockerReachable := collectDocker(out, &status)
+	dockerContainers := []map[string]any{}
+	if c, ok := out["containers"].([]map[string]any); ok {
+		dockerContainers = c
+	}
+	out["containers"] = append(append([]map[string]any{}, podmanContainers...), dockerContainers...)
 	if dockerInstalled {
 		runtimes["docker"] = true
 	}

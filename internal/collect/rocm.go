@@ -85,6 +85,7 @@ func probePython(pythonExecutable string, out map[string]any, status *model.Coll
 	}
 	defer os.RemoveAll(probeDir)
 
+	origCwd, _ := os.Getwd()
 	env := os.Environ()
 	if pp, ok := os.LookupEnv("PYTHONPATH"); ok && pp != "" {
 		parts := strings.Split(pp, string(os.PathListSeparator))
@@ -98,9 +99,18 @@ func probePython(pythonExecutable string, out map[string]any, status *model.Coll
 					p = a
 				}
 			}
+			p = filepath.Clean(p)
+			// Do not let PYTHONPATH=. or the probe temp directory shadow the probe modules.
+			if p == origCwd || p == probeDir {
+				continue
+			}
 			absParts = append(absParts, p)
 		}
-		env = replaceEnv(env, "PYTHONPATH", strings.Join(absParts, string(os.PathListSeparator)))
+		if len(absParts) == 0 {
+			env = unsetEnv(env, "PYTHONPATH")
+		} else {
+			env = replaceEnv(env, "PYTHONPATH", strings.Join(absParts, string(os.PathListSeparator)))
+		}
 	}
 
 	res := shell.RunEnv([]string{exe, "-B", "-c", pythonProbe}, 60*time.Second, env, probeDir)
@@ -154,6 +164,17 @@ func replaceEnv(env []string, key, value string) []string {
 	}
 	if !replaced {
 		out = append(out, prefix+value)
+	}
+	return out
+}
+
+func unsetEnv(env []string, key string) []string {
+	prefix := key + "="
+	out := make([]string, 0, len(env))
+	for _, item := range env {
+		if !strings.HasPrefix(item, prefix) {
+			out = append(out, item)
+		}
 	}
 	return out
 }

@@ -182,10 +182,11 @@ func evalROCmHSAOverride(report *model.ScanReport) []model.Finding {
 }
 
 func evalROCmToolkitMismatch(report *model.ScanReport) []model.Finding {
-	targets := stringList(report.ROCm["rocminfo_gfx_targets"])
-	if len(targets) == 0 {
+	ok, hasOK := report.ROCm["rocminfo_ok"].(bool)
+	if !hasOK || !ok {
 		return nil
 	}
+	targets := stringList(report.ROCm["rocminfo_gfx_targets"])
 	gfx := gfxTarget(report)
 	if gfx == "" {
 		return nil
@@ -200,13 +201,17 @@ func evalROCmToolkitMismatch(report *model.ScanReport) []model.Finding {
 	if found {
 		return nil
 	}
+	targetText := strings.Join(targets, ", ")
+	if targetText == "" {
+		targetText = "none reported"
+	}
 	return []model.Finding{{
 		RuleID:     "rocm.toolkit_gfx_mismatch",
 		Title:      "ROCm toolkit does not list the GPU gfx target",
 		Severity:   "warning",
 		Confidence: "medium",
 		Evidence: []string{
-			fmt.Sprintf("rocminfo targets: %s", strings.Join(targets, ", ")),
+			fmt.Sprintf("rocminfo completed but targets: %s", targetText),
 			fmt.Sprintf("GPU gfx target: %s", gfx),
 		},
 		Explanation: "rocminfo on PATH does not report the GPU's gfx target. ROCm userspace and kernel driver versions may not match this Strix Halo GPU.",

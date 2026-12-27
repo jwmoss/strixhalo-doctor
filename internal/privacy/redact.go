@@ -23,11 +23,13 @@ var (
 	secretKeyRE    = regexp.MustCompile(`(?i)^(?:[A-Za-z0-9]+[_-])*(?:api[_-]?key|(?:secret|master)[_-]?key|(?:pg)?password|passwd|passphrase|mysql[_-]pwd|(?:client)?secret|(?:access|auth|refresh)?token|aws[_-]secret[_-]access[_-]key|authorization)$`)
 	hardwareKeyRE  = regexp.MustCompile(`(?i)^(?:serial(?:[ _-]*number)?|(?:gpu[ _-]*)?uuid|product_serial|board_serial|product_uuid)$`)
 	secretAssignRE = regexp.MustCompile(`(?i)((?:--?)?(?:[A-Za-z0-9]+[_-])*(?:api[_-]?key|(?:secret|master)[_-]?key|(?:pg)?password|passwd|passphrase|mysql[_-]pwd|(?:client)?secret|(?:access|auth|refresh)?token|aws[_-]secret[_-]access[_-]key|authorization)(?:\\?['"]?)[ \t]*(?::|=)[ \t]*)(?:"[^"\r\n]*"|'[^'\r\n]*'|[^\s,;'"]+)`)
-	secretFlagRE   = regexp.MustCompile(`(?i)((?:--?)[A-Za-z0-9_-]*(?:api[_-]?key|password|passwd|secret|token|auth)[A-Za-z0-9_-]*[ \t]+)(--[A-Za-z0-9_-]+|[^\s'"]+)`)
+	authHeaderRE   = regexp.MustCompile(`(?i)(\bauthorization\b[ \t]*[:=][ \t]*["']?)(?:Basic|Bearer|Token)[ \t]+[^\s'"\r\n,;]+`)
+	authBareRE     = regexp.MustCompile(`(?i)(\bauthorization\b[ \t]*[:=][ \t]*["']?)([^\s'"\r\n,;]+)`)
+	secretFlagRE   = regexp.MustCompile(`(?i)((?:--?)[A-Za-z0-9_-]*(?:api[_-]?key|password|passwd|secret|token|auth)[A-Za-z0-9_-]*[ \t]+)(--[A-Za-z0-9_-]+|"(?:\\.|[^"\\])*"|'[^']*'|[^\s'"]+)`)
 	bearerRE       = regexp.MustCompile(`(?i)\b(Bearer|Token)[ \t]+([A-Za-z0-9_\-\.=+/~]{12,})`)
-	userCredRE     = regexp.MustCompile(`(?i)(\s(?:-u|--user)[ \t]+)([^\s'"]+)`)
+	userCredRE     = regexp.MustCompile(`(?i)(\s(?:-u|--user)[ \t]+)("(?:\\.|[^"\\])*"|'[^']*'|[^\s'"]+)`)
 	dockerLoginRE  = regexp.MustCompile(`(?i)(docker\b[^\r\n]*\blogin\b[^\r\n]*)`)
-	dockerPassRE   = regexp.MustCompile(`((?:^|\s)-p[ \t]+)([^\s'"]+)`)
+	dockerPassRE   = regexp.MustCompile(`((?:^|\s)-p[ \t]+)("(?:\\.|[^"\\])*"|'[^']*'|[^\s'"]+)`)
 	urlUserRE      = regexp.MustCompile(`([A-Za-z][A-Za-z0-9+.-]*://)[^\s/@:'"<>]*:[^\s/'"<>]*@`)
 	hfTokenRE      = regexp.MustCompile(`\bhf_[A-Za-z0-9]{20,}\b`)
 	ghTokenRE      = regexp.MustCompile(`\b(?:gh[pousr]_[A-Za-z0-9]{20,}|github_pat_[A-Za-z0-9_]{20,})\b`)
@@ -38,6 +40,7 @@ var (
 	hardwareLineRE = regexp.MustCompile(`(?im)^([ \t|+` + "`" + `?\-\x{2500}-\x{257f}]*(?:serial(?:[ _-]*number)?|uuid|product_serial|board_serial|gpu[ _-]*uuid)[ \t]*:[ \t]*)[^\r\n]+`)
 	usbSerialRE    = regexp.MustCompile(`(\busb [\d.-]+: SerialNumber: )[^\r\n]+`)
 	gpuUUIDRE      = regexp.MustCompile(`(?i)\b(?:MIG-|GPU-)[0-9a-f]{8}(?:-[0-9a-f]{4}){3}-[0-9a-f]{12}\b`)
+	shortUUIDRE    = regexp.MustCompile(`(?i)\b(?:GPU-)?[0-9a-f]{16}\b`)
 	emailRE        = regexp.MustCompile(`[A-Za-z0-9._%+\-]+@[A-Za-z0-9\-]+(?:\.[A-Za-z0-9\-]+)*\.[A-Za-z]{2,}`)
 	ipv4RE         = regexp.MustCompile(`\b(?:[0-9]{1,3}\.){3}[0-9]{1,3}\b`)
 	ipv6RE         = regexp.MustCompile(`\[?[0-9A-Fa-f]{0,4}:[0-9A-Fa-f:]{2,}(?:%[A-Za-z0-9_.~-]+)?\]?`)
@@ -102,6 +105,20 @@ func isUIDGID(s string) bool {
 }
 
 func redactSecrets(text string) string {
+	text = applyOutsidePlaceholders(text, authHeaderRE, func(m string) string {
+		sm := authHeaderRE.FindStringSubmatch(m)
+		if len(sm) == 2 {
+			return sm[1] + "<redacted:token>"
+		}
+		return m
+	})
+	text = applyOutsidePlaceholders(text, authBareRE, func(m string) string {
+		sm := authBareRE.FindStringSubmatch(m)
+		if len(sm) == 2 {
+			return sm[1] + "<redacted:secret>"
+		}
+		return m
+	})
 	text = applyOutsidePlaceholders(text, secretAssignRE, func(m string) string {
 		sm := secretAssignRE.FindStringSubmatch(m)
 		if len(sm) != 3 {
@@ -114,7 +131,7 @@ func redactSecrets(text string) string {
 		if len(sm) != 3 {
 			return m
 		}
-		if strings.HasPrefix(sm[2], "--") {
+		if strings.HasPrefix(sm[2], "--") && !strings.HasPrefix(sm[2], "--\"") && !strings.HasPrefix(sm[2], "--'") {
 			return m
 		}
 		return sm[1] + "<redacted:secret>"
@@ -184,6 +201,7 @@ func redactHardware(text string) string {
 		return m
 	})
 	text = applyOutsidePlaceholders(text, gpuUUIDRE, func(string) string { return "<redacted:hardware_id>" })
+	text = applyOutsidePlaceholders(text, shortUUIDRE, func(string) string { return "<redacted:hardware_id>" })
 	return text
 }
 

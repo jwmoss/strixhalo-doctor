@@ -62,20 +62,38 @@ func redactError(message string) string {
 
 func writePrivateFile(path string, data []byte) error {
 	parent := filepath.Dir(path)
-	if parent != "." && parent != "" {
-		if err := os.MkdirAll(parent, 0o755); err != nil {
-			return err
-		}
+	if parent == "" {
+		parent = "."
 	}
-	f, err := os.OpenFile(path, os.O_WRONLY|os.O_CREATE|os.O_TRUNC, 0o600)
+	if err := os.MkdirAll(parent, 0o755); err != nil {
+		return err
+	}
+	tmp, err := os.CreateTemp(parent, ".strixhalo-doctor-*")
 	if err != nil {
 		return err
 	}
-	if _, err := f.Write(data); err != nil {
-		f.Close()
+	tmpName := tmp.Name()
+	defer func() {
+		if tmpName != "" {
+			_ = os.Remove(tmpName)
+		}
+	}()
+	if err := tmp.Chmod(0o600); err != nil {
+		tmp.Close()
 		return err
 	}
-	return f.Close()
+	if _, err := tmp.Write(data); err != nil {
+		tmp.Close()
+		return err
+	}
+	if err := tmp.Close(); err != nil {
+		return err
+	}
+	if err := os.Rename(tmpName, path); err != nil {
+		return err
+	}
+	tmpName = ""
+	return nil
 }
 
 func saveDefault(report *model.ScanReport) (string, error) {
@@ -156,6 +174,25 @@ func loadScan(path string) (*model.ScanReport, error) {
 	data, err := os.ReadFile(path)
 	if err != nil {
 		return nil, fmt.Errorf("Cannot read the input file; check its path and permissions.")
+	}
+	var raw map[string]json.RawMessage
+	if err := json.Unmarshal(data, &raw); err != nil || raw == nil {
+		return nil, fmt.Errorf("expected a valid JSON scan")
+	}
+	recognized := []string{
+		"schema_version", "created_at", "strixhalo_doctor_version", "anonymized",
+		"os", "firmware", "gpu", "gpu_samples", "memory", "rocm", "container",
+		"network", "processes", "logs", "log_evidence", "collector_statuses", "findings",
+	}
+	hasKnownField := false
+	for _, key := range recognized {
+		if _, ok := raw[key]; ok {
+			hasKnownField = true
+			break
+		}
+	}
+	if !hasKnownField {
+		return nil, fmt.Errorf("expected a valid JSON scan")
 	}
 	var r model.ScanReport
 	if err := json.Unmarshal(data, &r); err != nil {

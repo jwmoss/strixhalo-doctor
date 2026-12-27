@@ -278,6 +278,10 @@ func evalGPUNPUUnavailable(report *model.ScanReport) []model.Finding {
 	devices := sliceOf(npu["devices"])
 	problems := []string{}
 	evidence := []string{}
+	if len(devices) == 0 {
+		problems = append(problems, "NPU PCI hardware is present but no /sys/class/accel device is registered")
+		evidence = append(evidence, fmt.Sprintf("pci_id=%s driver=%q", stringVal(npu["pci_id"]), stringVal(npu["driver"])))
+	}
 	for _, item := range devices {
 		d := mapOf(item)
 		node := stringVal(d["node"])

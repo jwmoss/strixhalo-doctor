@@ -77,6 +77,11 @@ func signalsForKernel(line string) []string {
 }
 
 func signalsForJournal(line string) []string {
+	// The general journal also carries kernel lines. Kernel OOM kills belong to
+	// memory.oom_killer, not to backend allocation failures.
+	if syslogKernelRE.MatchString(line) || oomKillRE.MatchString(line) {
+		return nil
+	}
 	out := []string{}
 	if kvCacheRE.MatchString(line) && vllmRE.MatchString(line) {
 		out = append(out, SignalKVCacheOOM)

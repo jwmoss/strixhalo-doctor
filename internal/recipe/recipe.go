@@ -70,6 +70,20 @@ var knownImages = map[string][]string{
 	"gufo":       {},
 }
 
+func yamlPositiveInt(v any) bool {
+	switch n := v.(type) {
+	case int:
+		return n > 0
+	case int64:
+		return n > 0
+	case uint64:
+		return n > 0
+	case float64:
+		return n > 0 && n == math.Trunc(n)
+	}
+	return false
+}
+
 func LoadRecipe(path string) (*Recipe, error) {
 	data, err := os.ReadFile(path)
 	if err != nil {
@@ -80,6 +94,13 @@ func LoadRecipe(path string) (*Recipe, error) {
 	var raw map[string]any
 	if err := dec.Decode(&raw); err != nil || raw == nil {
 		return nil, fmt.Errorf("expected a valid YAML recipe mapping with known fields")
+	}
+	if hw, ok := raw["hardware"].(map[string]any); ok {
+		for _, key := range []string{"nodes", "gpus_per_node"} {
+			if value, present := hw[key]; present && !yamlPositiveInt(value) {
+				return nil, fmt.Errorf("hardware.%s must be positive", key)
+			}
+		}
 	}
 	dec2 := yaml.NewDecoder(bytes.NewReader(data))
 	dec2.KnownFields(true)

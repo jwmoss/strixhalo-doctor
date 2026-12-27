@@ -9,15 +9,43 @@ import (
 )
 
 func mapOf(v any) map[string]any {
-	if m, ok := v.(map[string]any); ok && m != nil {
-		return m
+	switch m := v.(type) {
+	case map[string]any:
+		if m != nil {
+			return m
+		}
+	case map[string]string:
+		out := map[string]any{}
+		for k, val := range m {
+			out[k] = val
+		}
+		return out
+	case map[string]bool:
+		out := map[string]any{}
+		for k, val := range m {
+			out[k] = val
+		}
+		return out
 	}
 	return map[string]any{}
 }
 
 func sliceOf(v any) []any {
-	if s, ok := v.([]any); ok {
+	switch s := v.(type) {
+	case []any:
 		return s
+	case []map[string]any:
+		out := make([]any, len(s))
+		for i, item := range s {
+			out[i] = item
+		}
+		return out
+	case []string:
+		out := make([]any, len(s))
+		for i, item := range s {
+			out[i] = item
+		}
+		return out
 	}
 	return nil
 }
@@ -60,6 +88,9 @@ func boolVal(v any) bool {
 }
 
 func stringList(v any) []string {
+	if s, ok := v.([]string); ok {
+		return s
+	}
 	out := []string{}
 	for _, item := range sliceOf(v) {
 		if s, ok := item.(string); ok {

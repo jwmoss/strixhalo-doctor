@@ -9,6 +9,7 @@ import (
 	"os"
 	"os/exec"
 	"path/filepath"
+	"regexp"
 	"strings"
 	"testing"
 )
@@ -147,7 +148,13 @@ func TestMain(m *testing.M) {
 		" " + q(filepath.Join(e2eRemoteDir, "recipe-bad.yaml")) +
 		" " + q(filepath.Join(e2eRemoteDir, "recipe-fail.yaml")) +
 		" " + q(filepath.Join(e2eRemoteDir, "recipe-invalid.yaml")) +
+		" " + q(filepath.Join(e2eRemoteDir, "recipe-zero.yaml")) +
 		" " + q(filepath.Join(e2eRemoteDir, "privacy-scan.json")) +
+		" " + q(filepath.Join(e2eRemoteDir, "oom-scan.json")) +
+		" " + q(filepath.Join(e2eRemoteDir, "rocminfo-scan.json")) +
+		" " + q(filepath.Join(e2eRemoteDir, "existing.md")) +
+		" " + q(filepath.Join(e2eRemoteDir, "link.md")) +
+		" " + q(filepath.Join(e2eRemoteDir, "link-target.txt")) +
 		" " + q(filepath.Join(e2eRemoteDir, "bad.json"))
 	_, _, _ = sshRun(e2eTarget, cleanup+"; rmdir "+q(e2eRemoteDir)+" 2>/dev/null || true")
 	os.Exit(code)
@@ -317,6 +324,14 @@ func TestScanOnOwl(t *testing.T) {
 		t.Fatalf("GTT total missing: %v", firstGPU["gtt_total_bytes"])
 	}
 
+	osInfo := mapOf(e2eScanJSON["os"])
+	if cpu := str(osInfo["cpu_model"]); !strings.Contains(strings.ToLower(cpu), "amd") && !strings.Contains(strings.ToLower(cpu), "ryzen") {
+		t.Fatalf("cpu_model not parsed from /proc/cpuinfo: %q", cpu)
+	}
+	if cores, ok := num(osInfo["cpu_cores"]); !ok || cores <= 0 {
+		t.Fatalf("cpu_cores not parsed from /proc/cpuinfo: %v", osInfo["cpu_cores"])
+	}
+
 	mem := mapOf(e2eScanJSON["memory"])
 	memTotal, _ := num(mem["mem_total_kb"])
 	memAvail, _ := num(mem["mem_available_kb"])
@@ -393,10 +408,43 @@ func TestDoctorReproducesFindings(t *testing.T) {
 	if !strings.Contains(out, "Overall:") {
 		t.Fatalf("doctor output missing Overall status:\n%s", out)
 	}
-	for id := range findingIDs(e2eScanJSON) {
+	scanFindings := findingIDs(e2eScanJSON)
+	for id := range scanFindings {
 		if !strings.Contains(out, id) {
 			t.Fatalf("doctor output missing finding %s:\n%s", id, out)
 		}
+	}
+	doctorIDs := map[string]bool{}
+	ruleIDRE := regexp.MustCompile(`\(([a-z][a-z0-9_]*\.[a-z0-9_]+)\)`)
+	for _, m := range ruleIDRE.FindAllStringSubmatch(out, -1) {
+		doctorIDs[m[1]] = true
+	}
+	if len(doctorIDs) != len(scanFindings) {
+		t.Fatalf("live scan findings %v differ from doctor findings %v", scanFindings, doctorIDs)
+	}
+	for id := range scanFindings {
+		if !doctorIDs[id] {
+			t.Fatalf("live scan finding %s missing after doctor re-run", id)
+		}
+	}
+
+	oomPath := filepath.Join(e2eRemoteDir, "oom-scan.json")
+	oomJSON := `{"anonymized":false,"logs":{"journal_tail":"Dec 27 00:00:00 owl kernel: Memory cgroup out of memory: Killed process 123 (ollama)"},"findings":[]}`
+	if err := writeRemoteFile(e2eTarget, oomPath, oomJSON); err != nil {
+		t.Fatalf("write oom scan: %v", err)
+	}
+	oomOut, oomErr, oomCode := sshRun(e2eTarget, q(e2eBinary)+" doctor --from "+q(oomPath))
+	if oomCode != 1 || !strings.Contains(oomOut, "memory.oom_killer") || strings.Contains(oomOut, "backend.hip_oom") {
+		t.Fatalf("cgroup OOM classification failed: exit=%d out=%s err=%s", oomCode, oomOut, oomErr)
+	}
+	rocPath := filepath.Join(e2eRemoteDir, "rocminfo-scan.json")
+	rocJSON := `{"anonymized":false,"gpu":{"amdgpu":{"gfx_target":"gfx1151"}},"rocm":{"rocminfo_ok":true,"rocminfo_gfx_targets":[]},"findings":[]}`
+	if err := writeRemoteFile(e2eTarget, rocPath, rocJSON); err != nil {
+		t.Fatalf("write rocminfo scan: %v", err)
+	}
+	rocOut, rocErr, rocCode := sshRun(e2eTarget, q(e2eBinary)+" doctor --from "+q(rocPath))
+	if rocCode != 1 || !strings.Contains(rocOut, "rocm.toolkit_gfx_mismatch") {
+		t.Fatalf("empty rocminfo targets not flagged: exit=%d out=%s err=%s", rocCode, rocOut, rocErr)
 	}
 
 	if e2eRawText == "" {
@@ -417,7 +465,7 @@ func TestDoctorReproducesFindings(t *testing.T) {
 	}
 
 	privacyPath := filepath.Join(e2eRemoteDir, "privacy-scan.json")
-	privacyJSON := `{"anonymized":false,"logs":{"journal_tail":"user jwmoss home /home/jwmoss host owl peer 100.102.76.9 token hf_abcdefghijklmnopqrstuvwxyz123456"},"findings":[]}`
+	privacyJSON := `{"anonymized":false,"logs":{"journal_tail":"user jwmoss home /home/jwmoss host owl peer 100.102.76.9 token hf_abcdefghijklmnopqrstuvwxyz123456 Authorization: Bearer CANARY_BEARER_TOKEN_123456 --api-key 'canary!secret value' ROCR_VISIBLE_DEVICES=abcdef0123456789"},"findings":[]}`
 	if err := writeRemoteFile(e2eTarget, privacyPath, privacyJSON); err != nil {
 		t.Fatalf("write privacy scan: %v", err)
 	}
@@ -425,7 +473,7 @@ func TestDoctorReproducesFindings(t *testing.T) {
 	if defaultCode != 0 {
 		t.Fatalf("privacy report exit=%d err=%s", defaultCode, defaultErr)
 	}
-	for _, leaked := range []string{"jwmoss", "/home/jwmoss", "100.102.76.9", "hf_abcdefghijklmnopqrstuvwxyz123456"} {
+	for _, leaked := range []string{"jwmoss", "/home/jwmoss", "100.102.76.9", "hf_abcdefghijklmnopqrstuvwxyz123456", "CANARY_BEARER_TOKEN_123456", "canary!secret value", "abcdef0123456789"} {
 		if strings.Contains(defaultOut, leaked) {
 			t.Fatalf("default report leaked %q:\n%s", leaked, defaultOut)
 		}
@@ -434,14 +482,14 @@ func TestDoctorReproducesFindings(t *testing.T) {
 	if networkCode != 0 {
 		t.Fatalf("network report exit=%d err=%s", networkCode, networkErr)
 	}
-	if !strings.Contains(networkOut, "100.102.76.9") || strings.Contains(networkOut, "jwmoss") {
+	if !strings.Contains(networkOut, "100.102.76.9") || strings.Contains(networkOut, "jwmoss") || strings.Contains(networkOut, "CANARY_BEARER_TOKEN_123456") || strings.Contains(networkOut, "abcdef0123456789") {
 		t.Fatalf("network identifier flag did not keep only network identifiers:\n%s", networkOut)
 	}
 	sensitiveOut, sensitiveErr, sensitiveCode := sshRun(e2eTarget, q(e2eBinary)+" report --from "+q(privacyPath)+" --format markdown --include-sensitive-data")
 	if sensitiveCode != 0 {
 		t.Fatalf("sensitive report exit=%d err=%s", sensitiveCode, sensitiveErr)
 	}
-	if !strings.Contains(sensitiveOut, "jwmoss") || !strings.Contains(sensitiveOut, "100.102.76.9") {
+	if !strings.Contains(sensitiveOut, "jwmoss") || !strings.Contains(sensitiveOut, "100.102.76.9") || !strings.Contains(sensitiveOut, "CANARY_BEARER_TOKEN_123456") {
 		t.Fatalf("--include-sensitive-data did not keep raw identifiers:\n%s", sensitiveOut)
 	}
 }
@@ -477,6 +525,27 @@ func TestReportsOnOwl(t *testing.T) {
 	}
 	if _, errOut, code := sshRun(e2eTarget, q(e2eBinary)+" report --from "+q(e2eScanPath)+" --format bogus"); code != 2 {
 		t.Fatalf("invalid format exit=%d err=%s, want 2", code, errOut)
+	}
+	existingPath := filepath.Join(e2eRemoteDir, "existing.md")
+	if err := writeRemoteFile(e2eTarget, existingPath, "old content"); err != nil {
+		t.Fatalf("write existing report: %v", err)
+	}
+	if _, errOut, code := sshRun(e2eTarget, "chmod 644 "+q(existingPath)+" && "+q(e2eBinary)+" report --from "+q(e2eScanPath)+" --format markdown --out "+q(existingPath)); code != 0 {
+		t.Fatalf("overwrite existing report exit=%d err=%s", code, errOut)
+	}
+	if mode := remoteMode(t, existingPath); mode != "600" {
+		t.Fatalf("overwritten report mode = %s, want 600", mode)
+	}
+	linkPath := filepath.Join(e2eRemoteDir, "link.md")
+	targetPath := filepath.Join(e2eRemoteDir, "link-target.txt")
+	if err := writeRemoteFile(e2eTarget, targetPath, "keep me"); err != nil {
+		t.Fatalf("write link target: %v", err)
+	}
+	if out, errOut, code := sshRun(e2eTarget, "ln -sf "+q(targetPath)+" "+q(linkPath)+" && "+q(e2eBinary)+" report --from "+q(e2eScanPath)+" --format markdown --out "+q(linkPath)); code != 0 {
+		t.Fatalf("symlink report exit=%d out=%s err=%s", code, out, errOut)
+	}
+	if out, _, _ := sshRun(e2eTarget, "test -L "+q(linkPath)+" && echo symlink || echo regular; cat "+q(targetPath)); strings.TrimSpace(out) != "regular\nkeep me" {
+		t.Fatalf("symlink output handling failed: %q", out)
 	}
 }
 
@@ -580,6 +649,14 @@ runtime:
 	if code != 2 || !strings.Contains(errOut, "Invalid recipe") {
 		t.Fatalf("invalid recipe exit=%d out=%s err=%s", code, out, errOut)
 	}
+	zeroPath := filepath.Join(e2eRemoteDir, "recipe-zero.yaml")
+	if err := writeRemoteFile(e2eTarget, zeroPath, "name: zero\nbackend: vllm\nmodel: x\nhardware:\n  nodes: 0\n"); err != nil {
+		t.Fatalf("write zero recipe: %v", err)
+	}
+	out, errOut, code = sshRun(e2eTarget, q(e2eBinary)+" recipe check "+q(zeroPath))
+	if code != 2 || !strings.Contains(errOut, "Invalid recipe") || !strings.Contains(errOut, "hardware.nodes") {
+		t.Fatalf("zero hardware recipe exit=%d out=%s err=%s", code, out, errOut)
+	}
 }
 
 func TestFailureModesOnOwl(t *testing.T) {
@@ -604,5 +681,17 @@ func TestFailureModesOnOwl(t *testing.T) {
 	}
 	if strings.Contains(out+errOut, secret) {
 		t.Fatalf("bad scan error echoed the secret value")
+	}
+	for _, empty := range []string{"{}", "null", `{"unrelated":1}`} {
+		if err := writeRemoteFile(e2eTarget, badPath, empty); err != nil {
+			t.Fatalf("write empty scan: %v", err)
+		}
+		if _, errOut, code := sshRun(e2eTarget, q(e2eBinary)+" doctor --from "+q(badPath)); code != 3 || !strings.Contains(errOut, "Invalid scan") {
+			t.Fatalf("empty scan %s exit=%d err=%s, want 3", empty, code, errOut)
+		}
+	}
+	out, errOut, code = sshRun(e2eTarget, "CONTAINER_HOST=tcp://127.0.0.1:1 "+q(e2eBinary)+" scan --no-save --sample-seconds 1")
+	if code != 3 || !strings.Contains(out+errOut, "podman endpoint skipped") {
+		t.Fatalf("remote podman config not skipped: exit=%d out=%s err=%s", code, out, errOut)
 	}
 }

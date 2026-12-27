@@ -14,18 +14,26 @@ import (
 )
 
 func parseKeyValue(text string) map[string]string {
+	return parseDelimited(text, "=")
+}
+
+func parseColonKeyValue(text string) map[string]string {
+	return parseDelimited(text, ":")
+}
+
+func parseDelimited(text, delimiter string) map[string]string {
 	out := map[string]string{}
 	for _, line := range strings.Split(text, "\n") {
 		line = strings.TrimSpace(line)
 		if line == "" || strings.HasPrefix(line, "#") {
 			continue
 		}
-		k, v, ok := strings.Cut(line, "=")
+		k, v, ok := strings.Cut(line, delimiter)
 		if !ok {
 			continue
 		}
 		v = strings.TrimSpace(v)
-		if len(v) >= 2 && ((v[0] == '"' && v[len(v)-1] == '"') || (v[0] == '\'' && v[len(v)-1] == '\'')) {
+		if delimiter == "=" && len(v) >= 2 && ((v[0] == '"' && v[len(v)-1] == '"') || (v[0] == '\'' && v[len(v)-1] == '\'')) {
 			v = v[1 : len(v)-1]
 		}
 		out[strings.TrimSpace(k)] = v
@@ -119,7 +127,7 @@ func CollectOS() (map[string]any, model.CollectorStatus) {
 	}
 
 	if text, ok := shell.ReadText("/proc/cpuinfo"); ok {
-		info := parseKeyValue(text)
+		info := parseColonKeyValue(text)
 		if v := info["model name"]; v != "" {
 			out["cpu_model"] = v
 		}

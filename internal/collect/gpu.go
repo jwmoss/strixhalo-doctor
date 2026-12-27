@@ -184,7 +184,7 @@ func collectKFD() map[string]any {
 }
 
 func collectNPU() map[string]any {
-	out := map[string]any{"present": false, "devices": []map[string]any{}}
+	out := map[string]any{"present": false, "hardware_present": false, "devices": []map[string]any{}}
 	nodes, _ := filepath.Glob("/sys/class/accel/accel*")
 	sort.Strings(nodes)
 	devices := []map[string]any{}
@@ -220,6 +220,40 @@ func collectNPU() map[string]any {
 	}
 	if len(devices) > 0 {
 		out["present"] = true
+		out["hardware_present"] = true
+		out["devices"] = devices
+		if d, ok := devices[0]["driver"].(string); ok {
+			out["driver"] = d
+		}
+		if pci, ok := devices[0]["pci_id"].(string); ok {
+			out["pci_id"] = pci
+		}
+		return out
+	}
+
+	// The accelerator class only appears after amdxdna binds the device. Detect
+	// known XDNA PCI hardware independently so a missing driver is still reported.
+	pciPaths, _ := filepath.Glob("/sys/bus/pci/devices/*")
+	sort.Strings(pciPaths)
+	for _, dev := range pciPaths {
+		vendor := strings.ToLower(readTrim(filepath.Join(dev, "vendor")))
+		device := strings.ToLower(readTrim(filepath.Join(dev, "device")))
+		id := strings.TrimPrefix(vendor, "0x") + ":" + strings.TrimPrefix(device, "0x")
+		if id != "1022:17f0" && id != "1022:1502" {
+			continue
+		}
+		entry := map[string]any{
+			"node": "pci", "pci_id": id, "pci_slot": filepath.Base(dev),
+			"device_exists": false, "accessible": false, "device_node": "",
+		}
+		if target, err := os.Readlink(filepath.Join(dev, "driver")); err == nil {
+			entry["driver"] = filepath.Base(target)
+		}
+		devices = append(devices, entry)
+	}
+	if len(devices) > 0 {
+		out["present"] = true
+		out["hardware_present"] = true
 		out["devices"] = devices
 		if d, ok := devices[0]["driver"].(string); ok {
 			out["driver"] = d

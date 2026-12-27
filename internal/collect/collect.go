@@ -1,6 +1,7 @@
 package collect
 
 import (
+	"encoding/json"
 	"fmt"
 
 	"github.com/jwmoss/strixhalo-doctor/internal/model"
@@ -79,6 +80,15 @@ func BuildReport(opts Options) *model.ScanReport {
 			status.Optional = true
 		}
 		report.AddStatus(status)
+	}
+
+	// Rules and report renderers use JSON-shaped maps and slices. Round-trip once so
+	// live scans and saved scans present identical data shapes to every rule.
+	if data, err := json.Marshal(report); err == nil {
+		var normalized model.ScanReport
+		if err := json.Unmarshal(data, &normalized); err == nil {
+			report = &normalized
+		}
 	}
 
 	report.Findings = rules.RunRules(report)
