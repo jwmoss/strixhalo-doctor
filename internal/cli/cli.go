@@ -61,6 +61,19 @@ func redactError(message string) string {
 }
 
 func writePrivateFile(path string, data []byte) error {
+	// Device paths such as /dev/stdout and /dev/null must not be replaced by a
+	// regular file. Write directly when the destination exists and is not regular.
+	if st, err := os.Stat(path); err == nil && !st.Mode().IsRegular() {
+		f, err := os.OpenFile(path, os.O_WRONLY, 0)
+		if err != nil {
+			return err
+		}
+		if _, err := f.Write(data); err != nil {
+			f.Close()
+			return err
+		}
+		return f.Close()
+	}
 	parent := filepath.Dir(path)
 	if parent == "" {
 		parent = "."

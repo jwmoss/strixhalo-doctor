@@ -82,7 +82,7 @@ func evalRuntimeContainerAccess(report *model.ScanReport) []model.Finding {
 			continue
 		}
 		backend := stringVal(c["backend"])
-		if backend == "" {
+		if !heavyBackends[backend] {
 			continue
 		}
 		name := stringVal(c["name"])
@@ -92,18 +92,27 @@ func evalRuntimeContainerAccess(report *model.ScanReport) []model.Finding {
 		image := stringVal(c["image"])
 		privileged := boolVal(c["privileged"])
 		devices := stringList(c["devices"])
-		if !privileged && !boolVal(c["gpu_access"]) {
+		gpuAccess := boolVal(c["gpu_access"])
+		if _, hasDRI := c["dri_access"]; hasDRI {
+			dri := boolVal(c["dri_access"])
+			kfd := boolVal(c["kfd_access"])
+			vulkan := boolVal(c["vulkan"])
+			gpuAccess = privileged || (dri && (kfd || vulkan))
+		}
+		if !privileged && !gpuAccess {
 			findings = append(findings, model.Finding{
 				RuleID:     "runtime.container_gpu_access",
 				Title:      "GPU model container lacks GPU device access",
 				Severity:   "warning",
 				Confidence: "high",
 				Evidence: []string{
-					fmt.Sprintf("Container %s (backend %s, image %s) has devices=%v and privileged=false.", name, backend, image, devices),
+					fmt.Sprintf("Container %s (backend %s, image %s) has devices=%v, kfd_access=%v, dri_access=%v, vulkan=%v, privileged=false.",
+						name, backend, image, devices, boolVal(c["kfd_access"]), boolVal(c["dri_access"]), boolVal(c["vulkan"])),
 				},
-				Explanation: "The container runs a model backend but was not started with both /dev/kfd and /dev/dri. ROCm and Vulkan inference inside the container cannot use the Strix Halo GPU without them.",
+				Explanation: "The container runs a GPU model backend but cannot reach a usable GPU device. Every GPU container needs /dev/dri (the render node). ROCm backends such as vLLM, SGLang, Halogen, Maya, gufo, and Ollama also need /dev/kfd; Vulkan-only containers can run with /dev/dri alone.",
 				RecommendedActions: []string{
-					"Recreate the container with --device /dev/kfd --device /dev/dri --group-add keep-groups (rootless Podman).",
+					"For ROCm, recreate the container with --device /dev/kfd --device /dev/dri --group-add keep-groups (rootless Podman).",
+					"For Vulkan-only inference, pass --device /dev/dri; add /dev/kfd only when the image uses ROCm.",
 					"Keep the container runtime restarted around running workloads; restarting it interrupts inference.",
 					"Re-run strixhalo-doctor scan after the container starts.",
 				},

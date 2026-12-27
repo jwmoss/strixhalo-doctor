@@ -143,7 +143,17 @@ func containerEntry(id, name, image, state string, createArgs []string, inspectD
 		privileged = true
 	}
 	env := containerEnv(envList)
-	gpuAccess := privileged || (containerHasPath(devices, "/dev/kfd") && containerHasPath(devices, "/dev/dri"))
+	kfdAccess := privileged || containerHasPath(devices, "/dev/kfd")
+	driAccess := privileged || containerHasPath(devices, "/dev/dri")
+	vulkanHint := false
+	text := strings.ToLower(name + " " + image + " " + strings.Join(createArgs, " ") + " " + strings.Join(envList, " "))
+	for _, hint := range []string{"vulkan", "ggml_vk", "radv"} {
+		if strings.Contains(text, hint) {
+			vulkanHint = true
+			break
+		}
+	}
+	gpuAccess := privileged || (driAccess && (kfdAccess || vulkanHint))
 	npuAccess := privileged || containerHasPath(devices, "/dev/accel")
 	usesNPU := npuAccess || env["HALOGEN_NPU_MODELS"] != ""
 	backend := backendFromText(name + " " + image)
@@ -164,6 +174,9 @@ func containerEntry(id, name, image, state string, createArgs []string, inspectD
 		"devices":    uniqueSorted(devices),
 		"group_add":  uniqueSorted(groups),
 		"privileged": privileged,
+		"kfd_access": kfdAccess,
+		"dri_access": driAccess,
+		"vulkan":     vulkanHint,
 		"gpu_access": gpuAccess,
 		"npu_access": npuAccess,
 		"uses_npu":   usesNPU,
