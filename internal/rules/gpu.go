@@ -19,7 +19,7 @@ func evalThermalShutdownRisk(report *model.ScanReport) []model.Finding {
 	warn := maxTemp >= 85
 	critical := maxTemp >= 90 || len(logLines) > 0
 	if !warn && !critical {
-		return nil
+		return carriedOver(report, "thermal.shutdown_risk")
 	}
 	evidence := []string{}
 	if maxTemp >= 0 {
@@ -322,7 +322,18 @@ func evalGPUDevicePermissions(report *model.ScanReport) []model.Finding {
 		return nil
 	}
 	devices := mapOf(report.GPU["devices"])
-	required := []string{"/dev/kfd", "/dev/dri/renderD128"}
+	if len(devices) == 0 {
+		return nil
+	}
+	renderNode := stringVal(report.GPU["render_node"])
+	if renderNode == "" {
+		if minor, ok := numFromMap(mapOf(report.GPU["amdgpu"]), "drm_render_minor"); ok && minor > 0 {
+			renderNode = fmt.Sprintf("/dev/dri/renderD%d", int64(minor))
+		} else {
+			renderNode = "/dev/dri/renderD128"
+		}
+	}
+	required := []string{"/dev/kfd", renderNode}
 	problems := []string{}
 	evidence := []string{}
 	for _, path := range required {

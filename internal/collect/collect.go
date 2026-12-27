@@ -72,14 +72,23 @@ func BuildReport(opts Options) *model.ScanReport {
 	report.Network = safeCollect(report, "network", false, CollectNetwork)
 
 	if opts.ReadLogs {
-		logs, evidence, status := CollectLogs()
-		report.Logs = logs
-		ev := evidence
-		report.LogEvidence = &ev
-		if !opts.IncludeLogs {
-			status.Optional = true
+		type logResult struct {
+			logs     map[string]string
+			evidence []model.LogEvidence
 		}
-		report.AddStatus(status)
+		res := safeCollect(report, "logs", !opts.IncludeLogs, func() (logResult, model.CollectorStatus) {
+			logs, evidence, status := CollectLogs()
+			return logResult{logs: logs, evidence: evidence}, status
+		})
+		report.Logs = res.logs
+		if report.Logs == nil {
+			report.Logs = map[string]string{}
+		}
+		ev := res.evidence
+		if ev == nil {
+			ev = []model.LogEvidence{}
+		}
+		report.LogEvidence = &ev
 	}
 
 	// Rules and report renderers use JSON-shaped maps and slices. Round-trip once so

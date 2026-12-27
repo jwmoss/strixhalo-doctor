@@ -28,7 +28,8 @@ func evalROCmTorchCPUOnly(report *model.ScanReport) []model.Finding {
 	avail, hasAvail := py["torch_cuda_available"].(bool)
 	cpuTagged := strings.Contains(strings.ToLower(version), "+cpu")
 	noGPUAPI := (hasHip && (hipVal == nil || hip == "")) && (hasCuda && (cudaVal == nil || cuda == "")) && hasAvail && !avail
-	if !cpuTagged && !noGPUAPI {
+	cudaOnly := hasHip && (hipVal == nil || hip == "") && hasCuda && cuda != ""
+	if !cpuTagged && !noGPUAPI && !cudaOnly {
 		return nil
 	}
 	executable := stringVal(py["executable"])
@@ -43,14 +44,21 @@ func evalROCmTorchCPUOnly(report *model.ScanReport) []model.Finding {
 		fmt.Sprintf("torch %s imported successfully", version),
 		fmt.Sprintf("torch.version.hip=%v; torch.version.cuda=%v; torch.cuda.is_available()=%v", hipVal, cudaVal, avail),
 	)
+	title := "Selected Python has a CPU-only PyTorch build"
+	explanation := "PyTorch in the selected Python environment was built without ROCm or CUDA support, so it cannot use the Strix Halo GPU. " +
+		"This finding applies only to the inspected interpreter; it does not establish whether a separate container or environment is working."
+	if cudaOnly {
+		title = "Selected Python has a PyTorch build without ROCm support"
+		explanation = "PyTorch in the selected Python environment is an NVIDIA CUDA build, not a ROCm build, so it cannot use the Strix Halo GPU. " +
+			"This finding applies only to the inspected interpreter; it does not establish whether a separate container or environment is working."
+	}
 	return []model.Finding{{
-		RuleID:     "rocm.torch_cpu_only",
-		Title:      "Selected Python has a CPU-only PyTorch build",
-		Severity:   "warning",
-		Confidence: "high",
-		Evidence:   evidence,
-		Explanation: "PyTorch in the selected Python environment was built without ROCm or CUDA support, so it cannot use the Strix Halo GPU. " +
-			"This finding applies only to the inspected interpreter; it does not establish whether a separate container or environment is working.",
+		RuleID:      "rocm.torch_cpu_only",
+		Title:       title,
+		Severity:    "warning",
+		Confidence:  "high",
+		Evidence:    evidence,
+		Explanation: explanation,
 		RecommendedActions: []string{
 			"Confirm which Python environment runs your workload. Re-run strixhalo-doctor scan --python /path/to/workload/python to inspect that interpreter.",
 			"If this environment is intended for GPU work, install a ROCm PyTorch wheel that supports gfx1151.",
@@ -65,6 +73,9 @@ func evalROCmTorchMissingArch(report *model.ScanReport) []model.Finding {
 	if !torchImported(py) {
 		return nil
 	}
+	if stringVal(py["torch_hip_version"]) == "" {
+		return nil
+	}
 	gfx := gfxTarget(report)
 	if gfx == "" {
 		return nil
@@ -75,7 +86,7 @@ func evalROCmTorchMissingArch(report *model.ScanReport) []model.Finding {
 	}
 	found := false
 	for _, arch := range archList {
-		if strings.HasPrefix(strings.ToLower(arch), strings.ToLower(gfx)) || strings.HasPrefix(strings.ToLower(arch), "gfx1151") {
+		if strings.HasPrefix(strings.ToLower(arch), strings.ToLower(gfx)) {
 			found = true
 			break
 		}
@@ -193,7 +204,7 @@ func evalROCmToolkitMismatch(report *model.ScanReport) []model.Finding {
 	}
 	found := false
 	for _, target := range targets {
-		if strings.EqualFold(target, gfx) || strings.HasPrefix(strings.ToLower(gfx), strings.ToLower(target)) {
+		if strings.EqualFold(target, gfx) {
 			found = true
 			break
 		}

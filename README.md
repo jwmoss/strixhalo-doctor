@@ -69,7 +69,7 @@ The Python probe inspects `python3` on PATH unless you select a workload interpr
 | `backend.multiple_heavy_models` | Two or more heavy model server instances running concurrently. |
 | `backend.kv_cache_oom` | vLLM "No available memory for the cache blocks" in the system journal. |
 | `backend.hip_oom` | A backend logged a HIP, ROCm, Vulkan, or generic out-of-memory error. |
-| `rocm.torch_cpu_only` | The selected Python has a CPU-only PyTorch build. |
+| `rocm.torch_cpu_only` | The selected Python has a CPU-only or CUDA-only PyTorch build without ROCm support. |
 | `rocm.torch_missing_gfx1151` | A ROCm PyTorch build ships no kernels for gfx1151. |
 | `rocm.torch_unavailable` | A ROCm PyTorch build cannot see the GPU. |
 | `rocm.hsa_override_mismatch` | `HSA_OVERRIDE_GFX_VERSION` is set to a value that does not match gfx1151. |

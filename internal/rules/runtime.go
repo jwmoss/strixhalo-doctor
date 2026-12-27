@@ -36,7 +36,7 @@ func evalRuntimeUnreachable(report *model.ScanReport) []model.Finding {
 	if len(c) == 0 {
 		return nil
 	}
-	if boolVal(c["daemon_reachable"]) || boolVal(c["daemon_check_skipped"]) {
+	if boolVal(c["daemon_reachable"]) || boolVal(c["daemon_check_skipped"]) || boolVal(c["podman_remote_skipped"]) {
 		return nil
 	}
 	installed := []string{}
@@ -97,7 +97,7 @@ func evalRuntimeContainerAccess(report *model.ScanReport) []model.Finding {
 			dri := boolVal(c["dri_access"])
 			kfd := boolVal(c["kfd_access"])
 			vulkan := boolVal(c["vulkan"])
-			gpuAccess = privileged || (dri && (kfd || vulkan))
+			gpuAccess = privileged || boolVal(c["cdi_gpu"]) || (dri && (kfd || vulkan))
 		}
 		if !privileged && !gpuAccess {
 			findings = append(findings, model.Finding{

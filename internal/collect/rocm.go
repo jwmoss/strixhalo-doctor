@@ -62,7 +62,7 @@ if probe_errors:
 print(json.dumps(info))
 `
 
-var gfxRE = regexp.MustCompile(`gfx[0-9a-fA-F]+`)
+var gfxRE = regexp.MustCompile(`gfx[0-9a-fA-F]+(?:-[a-z0-9]+)?`)
 
 func resolveExecutable(name string) string {
 	found, err := exec.LookPath(name)

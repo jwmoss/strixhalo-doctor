@@ -11,8 +11,10 @@ import (
 )
 
 func printable(text string) string {
+	text = strings.ReplaceAll(text, "\r\n", "\n")
+	text = strings.ReplaceAll(text, "\r", "")
 	return strings.Map(func(r rune) rune {
-		if r == '\n' || r == '\t' || r == '\r' {
+		if r == '\n' || r == '\t' {
 			return r
 		}
 		if r < 0x20 || (r >= 0x7f && r <= 0x9f) {
@@ -20,6 +22,32 @@ func printable(text string) string {
 		}
 		return r
 	}, text)
+}
+
+func codeFence(content string) string {
+	longest, run := 0, 0
+	for _, r := range content {
+		if r == '`' {
+			run++
+			if run > longest {
+				longest = run
+			}
+		} else {
+			run = 0
+		}
+	}
+	if longest < 3 {
+		return "```"
+	}
+	return strings.Repeat("`", longest+1)
+}
+
+func tailRunes(text string, maxRunes int) string {
+	runes := []rune(text)
+	if len(runes) <= maxRunes {
+		return text
+	}
+	return string(runes[len(runes)-maxRunes:])
 }
 
 func reading(v any) string {
@@ -244,7 +272,9 @@ func renderMarkdownBody(report *model.ScanReport) string {
 			}
 			if len(f.FixCommands) > 0 {
 				lines = append(lines, "**Suggested commands (review before running):**\n")
-				lines = append(lines, "```bash\n"+strings.Join(f.FixCommands, "\n")+"\n```\n")
+				cmdText := strings.Join(f.FixCommands, "\n")
+				fence := codeFence(cmdText)
+				lines = append(lines, fence+"bash\n"+cmdText+"\n"+fence+"\n")
 			}
 			if len(f.EscalationActions) > 0 {
 				lines = append(lines, "**Escalation:**\n")
@@ -483,10 +513,9 @@ func renderMarkdownBody(report *model.ScanReport) string {
 			if v == "" {
 				continue
 			}
-			if len(v) > 2000 {
-				v = v[len(v)-2000:]
-			}
-			body = append(body, fmt.Sprintf("### %s\n\n```\n%s\n```", k, v))
+			v = tailRunes(v, 2000)
+			fence := codeFence(v)
+			body = append(body, fmt.Sprintf("### %s\n\n%s\n%s\n%s", k, fence, v, fence))
 		}
 		if len(body) > 0 {
 			title := "Recent logs (not redacted)"

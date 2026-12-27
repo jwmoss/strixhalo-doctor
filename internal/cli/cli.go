@@ -60,19 +60,39 @@ func redactError(message string) string {
 	return privacy.RedactText(message)
 }
 
+func isDirectDevicePath(path string) bool {
+	clean := filepath.Clean(path)
+	switch clean {
+	case "/dev/stdout", "/dev/stderr", "/dev/stdin", "/dev/null":
+		return true
+	}
+	return strings.HasPrefix(clean, "/dev/fd/") || strings.HasPrefix(clean, "/proc/self/fd/")
+}
+
+func writeDirect(path string, data []byte) error {
+	f, err := os.OpenFile(path, os.O_WRONLY, 0)
+	if err != nil {
+		return err
+	}
+	if _, err := f.Write(data); err != nil {
+		f.Close()
+		return err
+	}
+	return f.Close()
+}
+
 func writePrivateFile(path string, data []byte) error {
-	// Device paths such as /dev/stdout and /dev/null must not be replaced by a
-	// regular file. Write directly when the destination exists and is not regular.
-	if st, err := os.Stat(path); err == nil && !st.Mode().IsRegular() {
-		f, err := os.OpenFile(path, os.O_WRONLY, 0)
-		if err != nil {
-			return err
+	// Stdio/fd paths and existing device/FIFO nodes must not be replaced by a
+	// regular file. Do not follow symlinks here; symlinks to regular files use
+	// the atomic replace path below.
+	if isDirectDevicePath(path) {
+		return writeDirect(path, data)
+	}
+	if st, err := os.Lstat(path); err == nil && st.Mode()&os.ModeSymlink == 0 && !st.Mode().IsRegular() {
+		if st.IsDir() {
+			return fmt.Errorf("is a directory")
 		}
-		if _, err := f.Write(data); err != nil {
-			f.Close()
-			return err
-		}
-		return f.Close()
+		return writeDirect(path, data)
 	}
 	parent := filepath.Dir(path)
 	if parent == "" {

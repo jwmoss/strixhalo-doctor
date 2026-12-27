@@ -59,7 +59,7 @@ type Result struct {
 }
 
 var knownImages = map[string][]string{
-	"vllm":       {"vllm/vllm-openai", "rocm/vllm", "rocm/vllm-dev"},
+	"vllm":       {"vllm/vllm-openai", "vllm/vllm-openai-rocm", "rocm/vllm", "rocm/vllm-dev"},
 	"ollama":     {"ollama/ollama"},
 	"llama.cpp":  {"ghcr.io/ggml-org/llama.cpp", "ghcr.io/ggerganov/llama.cpp"},
 	"sglang":     {"lmsysorg/sglang"},
@@ -273,7 +273,7 @@ func Validate(r *Recipe, detectedGPUCount int, detectedArch string, memAvailable
 			add("recipe.nvidia_image_on_amd", "critical", "NVIDIA/CUDA image on an AMD Strix Halo host",
 				fmt.Sprintf("Image '%s' targets NVIDIA CUDA and will not use the AMD GPU.", image),
 				"Use a ROCm or Vulkan image built for gfx1151.")
-		} else if backend == "vllm" && (strings.HasPrefix(strings.TrimPrefix(image, "docker.io/"), "vllm/vllm-openai")) {
+		} else if backend == "vllm" && matchesKnownImage(strings.ToLower(image), "vllm/vllm-openai") {
 			add("recipe.vllm_cuda_image_on_amd", "warning", "vLLM image is the CUDA build",
 				fmt.Sprintf("Image '%s' is the upstream CUDA vLLM image; it will not use ROCm on Strix Halo.", image),
 				"Use a ROCm vLLM image such as rocm/vllm or a validated gfx1151 build.")
@@ -295,17 +295,13 @@ func Validate(r *Recipe, detectedGPUCount int, detectedArch string, memAvailable
 			}
 		}
 	}
-	cmdLow := strings.ToLower(r.Runtime.Command)
-	if idx := strings.Index(cmdLow, "hsa_override_gfx_version="); idx >= 0 {
-		rest := r.Runtime.Command[idx+len("hsa_override_gfx_version="):]
-		value := strings.Fields(rest)
-		if len(value) > 0 {
-			v := strings.Trim(value[0], `"'`)
-			if v != "11.5.1" && v != "11.5.0" {
-				add("recipe.hsa_override_mismatch", "warning", "HSA_OVERRIDE_GFX_VERSION may not match gfx1151",
-					fmt.Sprintf("runtime.command sets HSA_OVERRIDE_GFX_VERSION=%s.", v),
-					"Use a ROCm release with native gfx1151 support, or set 11.5.1 only for older ROCm.")
-			}
+	hsaOverrideRE := regexp.MustCompile(`(?i)hsa_override_gfx_version=([^\s]+)`)
+	if m := hsaOverrideRE.FindStringSubmatch(r.Runtime.Command); len(m) == 2 {
+		v := strings.Trim(m[1], `"'`)
+		if v != "11.5.1" && v != "11.5.0" {
+			add("recipe.hsa_override_mismatch", "warning", "HSA_OVERRIDE_GFX_VERSION may not match gfx1151",
+				fmt.Sprintf("runtime.command sets HSA_OVERRIDE_GFX_VERSION=%s.", v),
+				"Use a ROCm release with native gfx1151 support, or set 11.5.1 only for older ROCm.")
 		}
 	}
 
