@@ -64,7 +64,7 @@ The Python probe inspects `python3` on PATH unless you select a workload interpr
 | `gpu.device_permissions` | `/dev/kfd` or `/dev/dri/renderD128` missing or not accessible to this user. |
 | `runtime.container_runtime_missing` | Neither Podman nor Docker is installed. |
 | `runtime.container_unreachable` | Container runtime installed but its local service or storage is unreachable. |
-| `runtime.container_gpu_access` | A GPU model container lacks `/dev/kfd` or `/dev/dri`. |
+| `runtime.container_gpu_access` | A GPU model container lacks `/dev/dri`, or a ROCm container also lacks `/dev/kfd`. Vulkan-only containers may use `/dev/dri` alone. |
 | `runtime.container_npu_access` | An NPU model container lacks `/dev/accel`. |
 | `backend.multiple_heavy_models` | Two or more heavy model server instances running concurrently. |
 | `backend.kv_cache_oom` | vLLM "No available memory for the cache blocks" in the system journal. |

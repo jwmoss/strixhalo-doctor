@@ -22,9 +22,9 @@ var (
 	placeholderRE  = regexp.MustCompile(`<redacted:[a-z0-9_]+>`)
 	secretKeyRE    = regexp.MustCompile(`(?i)^(?:[A-Za-z0-9]+[_-])*(?:api[_-]?key|(?:secret|master)[_-]?key|(?:pg)?password|passwd|passphrase|mysql[_-]pwd|(?:client)?secret|(?:access|auth|refresh)?token|aws[_-]secret[_-]access[_-]key|authorization)$`)
 	hardwareKeyRE  = regexp.MustCompile(`(?i)^(?:serial(?:[ _-]*number)?|(?:gpu[ _-]*)?uuid|product_serial|board_serial|product_uuid)$`)
-	secretAssignRE = regexp.MustCompile(`(?i)((?:--?)?(?:[A-Za-z0-9]+[_-])*(?:api[_-]?key|(?:secret|master)[_-]?key|(?:pg)?password|passwd|passphrase|mysql[_-]pwd|(?:client)?secret|(?:access|auth|refresh)?token|aws[_-]secret[_-]access[_-]key|authorization)(?:\\?['"]?)[ \t]*(?::|=)[ \t]*)(?:"[^"\r\n]*"|'[^'\r\n]*'|[^\s,;'"]+)`)
+	secretAssignRE = regexp.MustCompile(`(?i)((?:--?)?(?:[A-Za-z0-9]+[_-])*(?:api[_-]?key|(?:secret|master)[_-]?key|(?:pg)?password|passwd|passphrase|mysql[_-]pwd|(?:client)?secret|(?:access|auth|refresh)?token|aws[_-]secret[_-]access[_-]key)(?:\\?['"]?)[ \t]*(?::|=)[ \t]*)(?:"[^"\r\n]*"|'[^'\r\n]*'|[^\s,;'"]+)`)
 	authHeaderRE   = regexp.MustCompile(`(?i)(\bauthorization\b[ \t]*[:=][ \t]*["']?)(?:Basic|Bearer|Token)[ \t]+[^\s'"\r\n,;]+`)
-	authBareRE     = regexp.MustCompile(`(?i)(\bauthorization\b[ \t]*[:=][ \t]*["']?)([^\s'"\r\n,;]+)`)
+	authBareRE     = regexp.MustCompile(`(?i)(\bauthorization\b[ \t]*[:=][ \t]*["']?)([^\s\r\n,;'"][^\r\n,;'"]*)`)
 	secretFlagRE   = regexp.MustCompile(`(?i)((?:--?)[A-Za-z0-9_-]*(?:api[_-]?key|password|passwd|secret|token|auth)[A-Za-z0-9_-]*[ \t]+)(--[A-Za-z0-9_-]+|"(?:\\.|[^"\\])*"|'[^']*'|[^\s'"]+)`)
 	bearerRE       = regexp.MustCompile(`(?i)\b(Bearer|Token)[ \t]+([A-Za-z0-9_\-\.=+/~]{12,})`)
 	userCredRE     = regexp.MustCompile(`(?i)(\s(?:-u|--user)[ \t]+)("(?:\\.|[^"\\])*"|'[^']*'|[^\s'"]+)`)
@@ -112,20 +112,6 @@ func redactSecrets(text string) string {
 		}
 		return m
 	})
-	text = applyOutsidePlaceholders(text, authBareRE, func(m string) string {
-		sm := authBareRE.FindStringSubmatch(m)
-		if len(sm) == 2 {
-			return sm[1] + "<redacted:secret>"
-		}
-		return m
-	})
-	text = applyOutsidePlaceholders(text, secretAssignRE, func(m string) string {
-		sm := secretAssignRE.FindStringSubmatch(m)
-		if len(sm) != 3 {
-			return m
-		}
-		return sm[1] + "<redacted:secret>"
-	})
 	text = applyOutsidePlaceholders(text, secretFlagRE, func(m string) string {
 		sm := secretFlagRE.FindStringSubmatch(m)
 		if len(sm) != 3 {
@@ -135,6 +121,20 @@ func redactSecrets(text string) string {
 			return m
 		}
 		return sm[1] + "<redacted:secret>"
+	})
+	text = applyOutsidePlaceholders(text, secretAssignRE, func(m string) string {
+		sm := secretAssignRE.FindStringSubmatch(m)
+		if len(sm) != 2 {
+			return m
+		}
+		return sm[1] + "<redacted:secret>"
+	})
+	text = applyOutsidePlaceholders(text, authBareRE, func(m string) string {
+		sm := authBareRE.FindStringSubmatch(m)
+		if len(sm) == 3 {
+			return sm[1] + "<redacted:secret>"
+		}
+		return m
 	})
 	text = applyOutsidePlaceholders(text, dockerLoginRE, func(m string) string {
 		return dockerPassRE.ReplaceAllStringFunc(m, func(pm string) string {

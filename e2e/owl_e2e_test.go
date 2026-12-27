@@ -152,6 +152,7 @@ func TestMain(m *testing.M) {
 		" " + q(filepath.Join(e2eRemoteDir, "privacy-scan.json")) +
 		" " + q(filepath.Join(e2eRemoteDir, "oom-scan.json")) +
 		" " + q(filepath.Join(e2eRemoteDir, "rocminfo-scan.json")) +
+		" " + q(filepath.Join(e2eRemoteDir, "runtime-scan.json")) +
 		" " + q(filepath.Join(e2eRemoteDir, "existing.md")) +
 		" " + q(filepath.Join(e2eRemoteDir, "link.md")) +
 		" " + q(filepath.Join(e2eRemoteDir, "link-target.txt")) +
@@ -446,6 +447,15 @@ func TestDoctorReproducesFindings(t *testing.T) {
 	if rocCode != 1 || !strings.Contains(rocOut, "rocm.toolkit_gfx_mismatch") {
 		t.Fatalf("empty rocminfo targets not flagged: exit=%d out=%s err=%s", rocCode, rocOut, rocErr)
 	}
+	runtimePath := filepath.Join(e2eRemoteDir, "runtime-scan.json")
+	runtimeJSON := `{"anonymized":false,"container":{"containers":[{"name":"ui","image":"ghcr.io/open-webui/open-webui","backend":"open-webui","state":"running","devices":[],"gpu_access":false},{"name":"llama-vk","image":"ghcr.io/ggml-org/llama.cpp:server-vulkan","backend":"llama.cpp","state":"running","devices":["/dev/dri"],"kfd_access":false,"dri_access":true,"vulkan":true,"gpu_access":true},{"name":"vllm-bad","image":"rocm/vllm","backend":"vllm","state":"running","devices":["/dev/dri"],"kfd_access":false,"dri_access":true,"vulkan":false,"gpu_access":false}]},"findings":[]}`
+	if err := writeRemoteFile(e2eTarget, runtimePath, runtimeJSON); err != nil {
+		t.Fatalf("write runtime scan: %v", err)
+	}
+	runtimeOut, runtimeErr, runtimeCode := sshRun(e2eTarget, q(e2eBinary)+" doctor --from "+q(runtimePath))
+	if runtimeCode != 1 || !strings.Contains(runtimeOut, "runtime.container_gpu_access") || !strings.Contains(runtimeOut, "vllm-bad") || strings.Contains(runtimeOut, "Container ui") || strings.Contains(runtimeOut, "Container llama-vk") {
+		t.Fatalf("container GPU access classification failed: exit=%d out=%s err=%s", runtimeCode, runtimeOut, runtimeErr)
+	}
 
 	if e2eRawText == "" {
 		t.Fatalf("raw scan missing")
@@ -465,7 +475,7 @@ func TestDoctorReproducesFindings(t *testing.T) {
 	}
 
 	privacyPath := filepath.Join(e2eRemoteDir, "privacy-scan.json")
-	privacyJSON := `{"anonymized":false,"logs":{"journal_tail":"user jwmoss home /home/jwmoss host owl peer 100.102.76.9 token hf_abcdefghijklmnopqrstuvwxyz123456 Authorization: Bearer CANARY_BEARER_TOKEN_123456 --api-key 'canary!secret value' ROCR_VISIBLE_DEVICES=abcdef0123456789"},"findings":[]}`
+	privacyJSON := `{"anonymized":false,"logs":{"journal_tail":"user jwmoss home /home/jwmoss host owl peer 100.102.76.9 token hf_abcdefghijklmnopqrstuvwxyz123456 Authorization: Bearer CANARY_BEARER_TOKEN_123456 Authorization: Opaque CANARY_OPAQUE_123456 --api-key 'canary!secret value' --api-key=EQ_CANARY_123456 DB_PASSWORD=DB_CANARY_123456 password: COLON_CANARY_123456 ?token=URL_CANARY_123456 ROCR_VISIBLE_DEVICES=abcdef0123456789"},"findings":[]}`
 	if err := writeRemoteFile(e2eTarget, privacyPath, privacyJSON); err != nil {
 		t.Fatalf("write privacy scan: %v", err)
 	}
@@ -473,7 +483,7 @@ func TestDoctorReproducesFindings(t *testing.T) {
 	if defaultCode != 0 {
 		t.Fatalf("privacy report exit=%d err=%s", defaultCode, defaultErr)
 	}
-	for _, leaked := range []string{"jwmoss", "/home/jwmoss", "100.102.76.9", "hf_abcdefghijklmnopqrstuvwxyz123456", "CANARY_BEARER_TOKEN_123456", "canary!secret value", "abcdef0123456789"} {
+	for _, leaked := range []string{"jwmoss", "/home/jwmoss", "100.102.76.9", "hf_abcdefghijklmnopqrstuvwxyz123456", "CANARY_BEARER_TOKEN_123456", "CANARY_OPAQUE_123456", "canary!secret value", "EQ_CANARY_123456", "DB_CANARY_123456", "COLON_CANARY_123456", "URL_CANARY_123456", "abcdef0123456789"} {
 		if strings.Contains(defaultOut, leaked) {
 			t.Fatalf("default report leaked %q:\n%s", leaked, defaultOut)
 		}
@@ -482,14 +492,14 @@ func TestDoctorReproducesFindings(t *testing.T) {
 	if networkCode != 0 {
 		t.Fatalf("network report exit=%d err=%s", networkCode, networkErr)
 	}
-	if !strings.Contains(networkOut, "100.102.76.9") || strings.Contains(networkOut, "jwmoss") || strings.Contains(networkOut, "CANARY_BEARER_TOKEN_123456") || strings.Contains(networkOut, "abcdef0123456789") {
+	if !strings.Contains(networkOut, "100.102.76.9") || strings.Contains(networkOut, "jwmoss") || strings.Contains(networkOut, "CANARY_BEARER_TOKEN_123456") || strings.Contains(networkOut, "EQ_CANARY_123456") || strings.Contains(networkOut, "DB_CANARY_123456") || strings.Contains(networkOut, "abcdef0123456789") {
 		t.Fatalf("network identifier flag did not keep only network identifiers:\n%s", networkOut)
 	}
 	sensitiveOut, sensitiveErr, sensitiveCode := sshRun(e2eTarget, q(e2eBinary)+" report --from "+q(privacyPath)+" --format markdown --include-sensitive-data")
 	if sensitiveCode != 0 {
 		t.Fatalf("sensitive report exit=%d err=%s", sensitiveCode, sensitiveErr)
 	}
-	if !strings.Contains(sensitiveOut, "jwmoss") || !strings.Contains(sensitiveOut, "100.102.76.9") || !strings.Contains(sensitiveOut, "CANARY_BEARER_TOKEN_123456") {
+	if !strings.Contains(sensitiveOut, "jwmoss") || !strings.Contains(sensitiveOut, "100.102.76.9") || !strings.Contains(sensitiveOut, "CANARY_BEARER_TOKEN_123456") || !strings.Contains(sensitiveOut, "EQ_CANARY_123456") || !strings.Contains(sensitiveOut, "DB_CANARY_123456") {
 		t.Fatalf("--include-sensitive-data did not keep raw identifiers:\n%s", sensitiveOut)
 	}
 }
@@ -693,5 +703,14 @@ func TestFailureModesOnOwl(t *testing.T) {
 	out, errOut, code = sshRun(e2eTarget, "CONTAINER_HOST=tcp://127.0.0.1:1 "+q(e2eBinary)+" scan --no-save --sample-seconds 1")
 	if code != 3 || !strings.Contains(out+errOut, "podman endpoint skipped") {
 		t.Fatalf("remote podman config not skipped: exit=%d out=%s err=%s", code, out, errOut)
+	}
+	for _, path := range []string{"/dev/null", "/dev/stdout"} {
+		out, errOut, code = sshRun(e2eTarget, q(e2eBinary)+" scan --no-save --sample-seconds 1 --json "+path)
+		if code == 3 {
+			t.Fatalf("scan --json %s failed: out=%s err=%s", path, out, errOut)
+		}
+	}
+	if out, _, _ := sshRun(e2eTarget, "test -L /dev/stdout && echo stdout-symlink; test -c /dev/null && echo null-device"); !strings.Contains(out, "stdout-symlink") || !strings.Contains(out, "null-device") {
+		t.Fatalf("device paths were replaced: %q", out)
 	}
 }
