@@ -1,0 +1,17 @@
+name: vllm-qwen
+backend: vllm
+model: Qwen3-32B
+hardware:
+  nodes: 1
+  gpus_per_node: 1
+runtime:
+  container_image: rocm/vllm:latest
+  tensor_parallel_size: 1
+  gpu_memory_utilization: 0.80
+  max_model_len: 32768
+  command: vllm serve /models/qwen --max-model-len 32768
+expectations:
+  requires_container: true
+  min_mem_available_gb_before_start: 8
+notes:
+  - Example recipe for a single Strix Halo GPU.
