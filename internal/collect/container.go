@@ -6,6 +6,7 @@ import (
 	"os"
 	"path/filepath"
 	"sort"
+	"strconv"
 	"strings"
 	"time"
 
@@ -72,12 +73,41 @@ func addDevice(set map[string]bool, value string) {
 	}
 }
 
+var containerOptionsWithValue = map[string]bool{
+	"--name": true, "--device": true, "--group-add": true, "-p": true, "--publish": true,
+	"-e": true, "--env": true, "--env-file": true, "-v": true, "--volume": true,
+	"--mount": true, "--ipc": true, "--ulimit": true, "--network": true, "--user": true,
+	"-u": true, "--workdir": true, "-w": true, "--entrypoint": true, "--tmpfs": true,
+	"--cap-add": true, "--cap-drop": true, "--security-opt": true, "--label": true,
+	"-l": true, "--restart": true, "--stop-signal": true, "--stop-timeout": true,
+	"--log-driver": true, "--log-opt": true, "--cgroupns": true, "--userns": true,
+	"--pid": true, "--uts": true, "--shm-size": true, "--memory": true, "-m": true,
+	"--cpus": true, "--hostname": true, "-h": true, "--add-host": true, "--dns": true,
+	"--dns-search": true, "--dns-option": true, "--annotation": true, "--pull": true,
+	"--platform": true, "--arch": true, "--os": true, "--runtime": true, "--cidfile": true,
+	"--cpuset-cpus": true, "--cpuset-mems": true, "--memory-swap": true, "--pids-limit": true,
+}
+
 func parseCreateDevices(args []string) (map[string]bool, map[string]bool, bool) {
 	devices := map[string]bool{}
 	groupAdd := map[string]bool{}
 	privileged := false
-	for i := 0; i < len(args); i++ {
+	start := 0
+	if len(args) > 0 && (args[0] == "podman" || args[0] == "docker") {
+		start = 1
+		if start < len(args) && (args[start] == "run" || args[start] == "create") {
+			start++
+		}
+	}
+	for i := start; i < len(args); i++ {
 		arg := args[i]
+		if arg == "--" {
+			break
+		}
+		if !strings.HasPrefix(arg, "-") {
+			// First positional argument is the image; later arguments belong to the container command.
+			break
+		}
 		switch {
 		case arg == "--device" && i+1 < len(args):
 			addDevice(devices, args[i+1])
@@ -91,6 +121,10 @@ func parseCreateDevices(args []string) (map[string]bool, map[string]bool, bool) 
 			groupAdd[strings.TrimPrefix(arg, "--group-add=")] = true
 		case arg == "--privileged":
 			privileged = true
+		case strings.Contains(arg, "="):
+			// Option with an inline value; nothing else to consume.
+		case containerOptionsWithValue[arg] && i+1 < len(args):
+			i++
 		}
 	}
 	return devices, groupAdd, privileged
@@ -123,7 +157,7 @@ func containerEnv(envList []string) map[string]string {
 	return out
 }
 
-func containerEntry(id, name, image, state string, createArgs []string, inspectDevices map[string]bool, inspectGroups map[string]bool, privileged bool, envList []string, ports []string) map[string]any {
+func containerEntry(id, name, image, state string, createArgs, appArgs []string, inspectDevices map[string]bool, inspectGroups map[string]bool, privileged bool, envList []string, ports []string) map[string]any {
 	devices := map[string]bool{}
 	for d := range inspectDevices {
 		devices[d] = true
@@ -145,26 +179,48 @@ func containerEntry(id, name, image, state string, createArgs []string, inspectD
 	env := containerEnv(envList)
 	kfdAccess := privileged || containerHasPath(devices, "/dev/kfd")
 	driAccess := privileged || containerHasPath(devices, "/dev/dri")
-	vulkanHint := false
-	text := strings.ToLower(name + " " + image + " " + strings.Join(createArgs, " ") + " " + strings.Join(envList, " "))
-	for _, hint := range []string{"vulkan", "ggml_vk", "radv"} {
-		if strings.Contains(text, hint) {
-			vulkanHint = true
-			break
+	cdiGPU, cdiNPU := false, false
+	for d := range devices {
+		low := strings.ToLower(d)
+		if strings.Contains(low, "amd.com/gpu") {
+			cdiGPU = true
+		}
+		if strings.Contains(low, "amd.com/npu") {
+			cdiNPU = true
 		}
 	}
-	gpuAccess := privileged || (driAccess && (kfdAccess || vulkanHint))
-	npuAccess := privileged || containerHasPath(devices, "/dev/accel")
-	usesNPU := npuAccess || env["HALOGEN_NPU_MODELS"] != ""
 	backend := backendFromText(name + " " + image)
 	if backend == "" {
-		for _, arg := range createArgs {
+		for _, arg := range append(append([]string{}, appArgs...), createArgs...) {
 			if b := backendFromText(arg); b != "" && strings.Contains(arg, "/") {
 				backend = b
 				break
 			}
 		}
 	}
+	vulkanCapable := backend == "llama.cpp" || backend == "comfyui" || backend == "ollama"
+	vulkanHint := false
+	if vulkanCapable {
+		text := strings.ToLower(name + " " + image + " " + strings.Join(appArgs, " "))
+		for _, hint := range []string{"vulkan", "ggml_vk", "radv"} {
+			if strings.Contains(text, hint) {
+				vulkanHint = true
+				break
+			}
+		}
+		if !vulkanHint {
+			for _, item := range envList {
+				k, _, _ := strings.Cut(item, "=")
+				if strings.HasPrefix(strings.ToUpper(k), "GGML_VK_") {
+					vulkanHint = true
+					break
+				}
+			}
+		}
+	}
+	gpuAccess := privileged || cdiGPU || (driAccess && (kfdAccess || vulkanHint))
+	npuAccess := privileged || cdiNPU || containerHasPath(devices, "/dev/accel")
+	usesNPU := npuAccess || env["HALOGEN_NPU_MODELS"] != "" || cdiNPU
 	entry := map[string]any{
 		"id":         id,
 		"name":       name,
@@ -176,6 +232,8 @@ func containerEntry(id, name, image, state string, createArgs []string, inspectD
 		"privileged": privileged,
 		"kfd_access": kfdAccess,
 		"dri_access": driAccess,
+		"cdi_gpu":    cdiGPU,
+		"cdi_npu":    cdiNPU,
 		"vulkan":     vulkanHint,
 		"gpu_access": gpuAccess,
 		"npu_access": npuAccess,
@@ -186,12 +244,26 @@ func containerEntry(id, name, image, state string, createArgs []string, inspectD
 	return entry
 }
 
+func anyValueString(v any) string {
+	switch x := v.(type) {
+	case string:
+		return x
+	case float64:
+		return strconv.FormatFloat(x, 'f', -1, 64)
+	case int:
+		return strconv.Itoa(x)
+	case int64:
+		return strconv.FormatInt(x, 10)
+	}
+	return ""
+}
+
 func podmanPorts(v any) []string {
 	out := []string{}
 	for _, item := range asSlice(v) {
 		m := asMap(item)
-		host := asString(m["host_port"])
-		container := asString(m["container_port"])
+		host := anyValueString(m["host_port"])
+		container := anyValueString(m["container_port"])
 		proto := asString(m["protocol"])
 		if host != "" && container != "" {
 			if proto != "" {
@@ -248,7 +320,7 @@ func collectPodman(out map[string]any, status *model.CollectorStatus) (bool, boo
 		if err := json.Unmarshal([]byte(info.Stdout), &parsed); err == nil {
 			reachable = true
 			host := asMap(parsed["host"])
-			if rootless, ok := host["security"].(map[string]any)["rootless"].(bool); ok {
+			if rootless, ok := asMap(host["security"])["rootless"].(bool); ok {
 				out["podman_rootless"] = rootless
 			}
 			if mem, ok := host["memTotal"]; ok {
@@ -281,8 +353,11 @@ func collectPodman(out map[string]any, status *model.CollectorStatus) (bool, boo
 		out["containers"] = containers
 		return true, true
 	}
+	if len(rows) > 200 {
+		status.Errors = append(status.Errors, "podman ps: more than 200 running containers; list truncated")
+	}
 	for i, rowAny := range rows {
-		if i >= 20 {
+		if i >= 200 {
 			break
 		}
 		row := asMap(rowAny)
@@ -337,7 +412,7 @@ func collectPodman(out map[string]any, status *model.CollectorStatus) (bool, boo
 				status.Errors = append(status.Errors, "podman inspect: "+ins.Error)
 			}
 		}
-		containers = append(containers, containerEntry(id, name, image, state, createArgs, inspectDevices, inspectGroups, privileged, envList, ports))
+		containers = append(containers, containerEntry(id, name, image, state, createArgs, nil, inspectDevices, inspectGroups, privileged, envList, ports))
 	}
 	out["containers"] = containers
 	return true, true
@@ -357,10 +432,19 @@ func dockerLocalEndpoint(status *model.CollectorStatus) (string, bool) {
 
 func dockerPorts(v any) []string {
 	out := []string{}
+	if s, ok := v.(string); ok {
+		for _, part := range strings.Split(s, ",") {
+			part = strings.TrimSpace(part)
+			if part != "" {
+				out = append(out, part)
+			}
+		}
+		return out
+	}
 	for _, item := range asSlice(v) {
 		m := asMap(item)
-		host := asString(m["HostPort"])
-		container := asString(m["PrivatePort"])
+		host := anyValueString(m["HostPort"])
+		container := anyValueString(m["PrivatePort"])
 		proto := asString(m["Type"])
 		if host != "" && container != "" {
 			if proto != "" {
@@ -430,8 +514,11 @@ func collectDocker(out map[string]any, status *model.CollectorStatus) (bool, boo
 		return true, true
 	}
 	lines := strings.Split(strings.TrimSpace(ps.Stdout), "\n")
+	if len(lines) > 200 {
+		status.Errors = append(status.Errors, "docker ps: more than 200 running containers; list truncated")
+	}
 	for i, line := range lines {
-		if i >= 20 || strings.TrimSpace(line) == "" {
+		if i >= 200 || strings.TrimSpace(line) == "" {
 			continue
 		}
 		var row map[string]any
@@ -444,7 +531,7 @@ func collectDocker(out map[string]any, status *model.CollectorStatus) (bool, boo
 		image := asString(row["Image"])
 		state := asString(row["State"])
 		ports := dockerPorts(row["Ports"])
-		createArgs := []string{}
+		cmdArgs := []string{}
 		inspectDevices := map[string]bool{}
 		inspectGroups := map[string]bool{}
 		privileged := false
@@ -463,7 +550,7 @@ func collectDocker(out map[string]any, status *model.CollectorStatus) (bool, boo
 						image = asString(obj["Image"])
 					}
 					envList = stringSlice(cfg["Env"])
-					createArgs = stringSlice(cfg["Cmd"])
+					cmdArgs = stringSlice(cfg["Cmd"])
 					hostCfg := asMap(obj["HostConfig"])
 					privileged = asBool(hostCfg["Privileged"])
 					for _, item := range asSlice(hostCfg["Devices"]) {
@@ -480,7 +567,7 @@ func collectDocker(out map[string]any, status *model.CollectorStatus) (bool, boo
 				status.Errors = append(status.Errors, "docker inspect: "+ins.Error)
 			}
 		}
-		containers = append(containers, containerEntry(id, name, image, state, createArgs, inspectDevices, inspectGroups, privileged, envList, ports))
+		containers = append(containers, containerEntry(id, name, image, state, nil, cmdArgs, inspectDevices, inspectGroups, privileged, envList, ports))
 	}
 	out["containers"] = containers
 	return true, true
@@ -526,7 +613,10 @@ func CollectContainer() (map[string]any, model.CollectorStatus) {
 		"runtimes":         []string{},
 	}
 	runtimes := map[string]bool{}
+	podmanErrStart := len(status.Errors)
 	podmanInstalled, podmanReachable := collectPodman(out, &status)
+	podmanErrs := append([]string{}, status.Errors[podmanErrStart:]...)
+	status.Errors = status.Errors[:podmanErrStart]
 	podmanContainers := []map[string]any{}
 	if c, ok := out["containers"].([]map[string]any); ok {
 		podmanContainers = c
@@ -535,12 +625,28 @@ func CollectContainer() (map[string]any, model.CollectorStatus) {
 	if podmanInstalled {
 		runtimes["podman"] = true
 	}
+	dockerErrStart := len(status.Errors)
 	dockerInstalled, dockerReachable := collectDocker(out, &status)
+	dockerErrs := append([]string{}, status.Errors[dockerErrStart:]...)
+	status.Errors = status.Errors[:dockerErrStart]
 	dockerContainers := []map[string]any{}
 	if c, ok := out["containers"].([]map[string]any); ok {
 		dockerContainers = c
 	}
-	out["containers"] = append(append([]map[string]any{}, podmanContainers...), dockerContainers...)
+	merged := []map[string]any{}
+	seen := map[string]bool{}
+	for _, c := range append(append([]map[string]any{}, podmanContainers...), dockerContainers...) {
+		key := asString(c["id"])
+		if key == "" {
+			key = asString(c["name"]) + "\x00" + asString(c["image"]) + "\x00" + asString(c["state"])
+		}
+		if seen[key] {
+			continue
+		}
+		seen[key] = true
+		merged = append(merged, c)
+	}
+	out["containers"] = merged
 	if dockerInstalled {
 		runtimes["docker"] = true
 	}
@@ -559,14 +665,26 @@ func CollectContainer() (map[string]any, model.CollectorStatus) {
 	out["cdi_amd_gpu"] = cdiGPU
 	out["cdi_amd_npu"] = cdiNPU
 
-	if podmanInstalled && !podmanReachable {
-		status.OK = false
-	}
-	if dockerInstalled && !dockerReachable && !asBool(out["daemon_check_skipped"]) {
-		status.OK = false
-	}
-	if !podmanInstalled && !dockerInstalled {
+	if reachable {
+		if podmanInstalled && !podmanReachable {
+			out["podman_unused"] = true
+		} else {
+			status.Errors = append(status.Errors, podmanErrs...)
+		}
+		if dockerInstalled && !dockerReachable {
+			out["docker_unused"] = true
+		} else {
+			status.Errors = append(status.Errors, dockerErrs...)
+		}
 		status.OK = true
+	} else {
+		status.Errors = append(status.Errors, podmanErrs...)
+		status.Errors = append(status.Errors, dockerErrs...)
+		if podmanInstalled || dockerInstalled {
+			status.OK = false
+		} else {
+			status.OK = true
+		}
 	}
 	return out, status
 }

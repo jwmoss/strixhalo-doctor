@@ -27,9 +27,9 @@ var (
 	authBareRE     = regexp.MustCompile(`(?i)(\bauthorization\b[ \t]*[:=][ \t]*["']?)([^\s\r\n,;'"][^\r\n,;'"]*)`)
 	secretFlagRE   = regexp.MustCompile(`(?i)((?:--?)[A-Za-z0-9_-]*(?:api[_-]?key|password|passwd|secret|token|auth)[A-Za-z0-9_-]*[ \t]+)(--[A-Za-z0-9_-]+|"(?:\\.|[^"\\])*"|'[^']*'|[^\s'"]+)`)
 	bearerRE       = regexp.MustCompile(`(?i)\b(Bearer|Token)[ \t]+([A-Za-z0-9_\-\.=+/~]{12,})`)
-	userCredRE     = regexp.MustCompile(`(?i)(\s(?:-u|--user)[ \t]+)("(?:\\.|[^"\\])*"|'[^']*'|[^\s'"]+)`)
-	dockerLoginRE  = regexp.MustCompile(`(?i)(docker\b[^\r\n]*\blogin\b[^\r\n]*)`)
-	dockerPassRE   = regexp.MustCompile(`((?:^|\s)-p[ \t]+)("(?:\\.|[^"\\])*"|'[^']*'|[^\s'"]+)`)
+	userCredRE     = regexp.MustCompile(`(?i)(\s(?:-u|--user)[ \t=]+)("(?:\\.|[^"\\])*"|'[^']*'|[^\s'"]+)`)
+	dockerLoginRE  = regexp.MustCompile(`(?i)((?:docker|podman|skopeo|buildah)\b[^\r\n]*\blogin\b[^\r\n]*)`)
+	dockerPassRE   = regexp.MustCompile(`((?:^|\s)(?:-p|--password)[ \t=]+)("(?:\\.|[^"\\])*"|'[^']*'|[^\s'"]+)`)
 	urlUserRE      = regexp.MustCompile(`([A-Za-z][A-Za-z0-9+.-]*://)[^\s/@:'"<>]*:[^\s/'"<>]*@`)
 	hfTokenRE      = regexp.MustCompile(`\bhf_[A-Za-z0-9]{20,}\b`)
 	ghTokenRE      = regexp.MustCompile(`\b(?:gh[pousr]_[A-Za-z0-9]{20,}|github_pat_[A-Za-z0-9_]{20,})\b`)
@@ -71,18 +71,24 @@ func CurrentIdentifiers() Identifiers {
 }
 
 func applyOutsidePlaceholders(text string, re *regexp.Regexp, repl func(string) string) string {
+	return applyOutsidePlaceholdersSegments(text, func(segment string) string {
+		return re.ReplaceAllStringFunc(segment, repl)
+	})
+}
+
+func applyOutsidePlaceholdersSegments(text string, fn func(string) string) string {
 	locs := placeholderRE.FindAllStringIndex(text, -1)
 	if len(locs) == 0 {
-		return re.ReplaceAllStringFunc(text, repl)
+		return fn(text)
 	}
 	var b strings.Builder
 	last := 0
 	for _, loc := range locs {
-		b.WriteString(re.ReplaceAllStringFunc(text[last:loc[0]], repl))
+		b.WriteString(fn(text[last:loc[0]]))
 		b.WriteString(text[loc[0]:loc[1]])
 		last = loc[1]
 	}
-	b.WriteString(re.ReplaceAllStringFunc(text[last:], repl))
+	b.WriteString(fn(text[last:]))
 	return b.String()
 }
 
@@ -218,25 +224,75 @@ func redactEmail(text string) string {
 	})
 }
 
+func isASCIIAlnum(b byte) bool {
+	return b >= 'a' && b <= 'z' || b >= 'A' && b <= 'Z' || b >= '0' && b <= '9'
+}
+
 func redactIPv4(text string) string {
-	return applyOutsidePlaceholders(text, ipv4RE, func(m string) string {
-		ip := net.ParseIP(m)
-		if ip == nil || ip.To4() == nil {
-			return m
+	return applyOutsidePlaceholdersSegments(text, func(segment string) string {
+		locs := ipv4RE.FindAllStringIndex(segment, -1)
+		if len(locs) == 0 {
+			return segment
 		}
-		if ip.IsUnspecified() || ip.IsMulticast() {
-			return m
+		var b strings.Builder
+		last := 0
+		for _, loc := range locs {
+			start, end := loc[0], loc[1]
+			skip := false
+			if start > 0 {
+				prev := segment[start-1]
+				if prev == '.' || isASCIIAlnum(prev) {
+					skip = true
+				}
+				prefix := strings.ToLower(segment[max(0, start-16):start])
+				if strings.HasSuffix(prefix, "v") || strings.Contains(prefix, "version") {
+					skip = true
+				}
+			}
+			if end < len(segment) {
+				next := segment[end]
+				if next == '.' || isASCIIAlnum(next) {
+					skip = true
+				}
+			}
+			if strings.HasPrefix(segment[start:end], "0.") {
+				skip = true
+			}
+			if skip {
+				continue
+			}
+			ip := net.ParseIP(segment[start:end])
+			if ip == nil || ip.To4() == nil || ip.IsUnspecified() || ip.IsMulticast() {
+				continue
+			}
+			b.WriteString(segment[last:start])
+			if ip.IsPrivate() || ip.IsLoopback() || ip.IsLinkLocalUnicast() {
+				b.WriteString("<redacted:private_ip>")
+			} else {
+				b.WriteString("<redacted:ip>")
+			}
+			last = end
 		}
-		if ip.IsPrivate() || ip.IsLoopback() || ip.IsLinkLocalUnicast() {
-			return "<redacted:private_ip>"
+		if last == 0 {
+			return segment
 		}
-		return "<redacted:ip>"
+		b.WriteString(segment[last:])
+		return b.String()
 	})
 }
 
 func redactIPv6(text string) string {
 	return applyOutsidePlaceholders(text, ipv6RE, func(m string) string {
 		candidate := m
+		prefix, suffix := "", ""
+		if strings.HasPrefix(candidate, ":") && !strings.HasPrefix(candidate, "::") {
+			prefix = ":"
+			candidate = candidate[1:]
+		}
+		if strings.HasSuffix(candidate, ":") && !strings.HasSuffix(candidate, "::") {
+			suffix = ":"
+			candidate = candidate[:len(candidate)-1]
+		}
 		trimmed := strings.Trim(candidate, "[]")
 		host := trimmed
 		if i := strings.IndexByte(host, '%'); i >= 0 {
@@ -252,7 +308,7 @@ func redactIPv6(text string) string {
 		if ip.IsUnspecified() {
 			return m
 		}
-		return "<redacted:ipv6>"
+		return prefix + "<redacted:ipv6>" + suffix
 	})
 }
 
@@ -261,6 +317,10 @@ func redactMAC(text string) string {
 }
 
 func redactText(text string, includeNetwork bool, ids Identifiers) string {
+	return redactTextOpts(text, includeNetwork, false, ids)
+}
+
+func redactTextOpts(text string, includeNetwork, skipNetwork bool, ids Identifiers) string {
 	if text == "" {
 		return text
 	}
@@ -294,7 +354,17 @@ func redactText(text string, includeNetwork bool, ids Identifiers) string {
 		re := regexp.MustCompile(`\b` + regexp.QuoteMeta(ident.value) + `\b`)
 		text = applyOutsidePlaceholders(text, re, func(string) string { return ident.token })
 	}
+	hostSet := map[string]bool{}
 	for _, host := range []string{ids.Host, ids.SourceHost} {
+		if host == "" {
+			continue
+		}
+		hostSet[host] = true
+		if short := strings.SplitN(host, ".", 2)[0]; short != "" {
+			hostSet[short] = true
+		}
+	}
+	for host := range hostSet {
 		if host == "" || len(host) < 2 || productNames[strings.ToLower(host)] {
 			continue
 		}
@@ -302,7 +372,7 @@ func redactText(text string, includeNetwork bool, ids Identifiers) string {
 		text = applyOutsidePlaceholders(text, re, func(string) string { return "<redacted:host>" })
 	}
 
-	if !includeNetwork {
+	if !includeNetwork && !skipNetwork {
 		text = redactIPv6(text)
 		text = redactIPv4(text)
 		text = redactMAC(text)
@@ -314,26 +384,35 @@ func RedactText(text string) string {
 	return redactText(text, false, CurrentIdentifiers())
 }
 
+func isVersionKey(key string) bool {
+	low := strings.ToLower(key)
+	return strings.Contains(low, "version") || low == "packages" || low == "package" || low == "bios_date"
+}
+
 func redactAny(v any, includeNetwork bool, ids Identifiers) any {
+	return redactAnyOpts(v, includeNetwork, false, ids)
+}
+
+func redactAnyOpts(v any, includeNetwork, skipNetwork bool, ids Identifiers) any {
 	switch x := v.(type) {
 	case string:
-		return redactText(x, includeNetwork, ids)
+		return redactTextOpts(x, includeNetwork, skipNetwork, ids)
 	case []string:
 		out := make([]any, len(x))
 		for i, item := range x {
-			out[i] = redactText(item, includeNetwork, ids)
+			out[i] = redactTextOpts(item, includeNetwork, skipNetwork, ids)
 		}
 		return out
 	case []map[string]any:
 		out := make([]any, len(x))
 		for i, item := range x {
-			out[i] = redactAny(item, includeNetwork, ids)
+			out[i] = redactAnyOpts(item, includeNetwork, skipNetwork, ids)
 		}
 		return out
 	case []any:
 		out := make([]any, len(x))
 		for i, item := range x {
-			out[i] = redactAny(item, includeNetwork, ids)
+			out[i] = redactAnyOpts(item, includeNetwork, skipNetwork, ids)
 		}
 		return out
 	case map[string]string:
@@ -347,7 +426,7 @@ func redactAny(v any, includeNetwork bool, ids Identifiers) any {
 				out[k] = "<redacted:hardware_id>"
 				continue
 			}
-			out[k] = redactText(val, includeNetwork, ids)
+			out[k] = redactTextOpts(val, includeNetwork, skipNetwork || isVersionKey(k), ids)
 		}
 		return out
 	case map[string]any:
@@ -361,7 +440,7 @@ func redactAny(v any, includeNetwork bool, ids Identifiers) any {
 				out[k] = "<redacted:hardware_id>"
 				continue
 			}
-			out[k] = redactAny(val, includeNetwork, ids)
+			out[k] = redactAnyOpts(val, includeNetwork, skipNetwork || isVersionKey(k), ids)
 		}
 		return out
 	default:
@@ -373,10 +452,80 @@ func redactMap(m map[string]any, includeNetwork bool, ids Identifiers) map[strin
 	if m == nil {
 		return map[string]any{}
 	}
-	if out, ok := redactAny(m, includeNetwork, ids).(map[string]any); ok {
+	if out, ok := redactAnyOpts(m, includeNetwork, false, ids).(map[string]any); ok {
 		return out
 	}
 	return map[string]any{}
+}
+
+var secretArgKeyRE = regexp.MustCompile(`(?i)^(?:[A-Za-z0-9]+[_-])*(?:api[_-]?key|(?:secret|master)[_-]?key|(?:pg)?password|passwd|passphrase|mysql[_-]pwd|(?:client)?secret|(?:access|auth|refresh)?token|aws[_-]secret[_-]access[_-]key)$`)
+
+func shellJoinArg(a string) string {
+	if a == "" {
+		return "''"
+	}
+	safe := true
+	for _, r := range a {
+		if !(r >= 'a' && r <= 'z' || r >= 'A' && r <= 'Z' || r >= '0' && r <= '9' || strings.ContainsRune("_@%+=:,./-", r)) {
+			safe = false
+			break
+		}
+	}
+	if safe {
+		return a
+	}
+	return "'" + strings.ReplaceAll(a, "'", `'"'"'`) + "'"
+}
+
+func shellJoinArgs(args []string) string {
+	parts := make([]string, len(args))
+	for i, a := range args {
+		parts[i] = shellJoinArg(a)
+	}
+	return strings.Join(parts, " ")
+}
+
+func redactArgv(argv []string, includeNetwork bool, ids Identifiers) []string {
+	out := make([]string, len(argv))
+	for i := 0; i < len(argv); i++ {
+		arg := argv[i]
+		if idx := strings.IndexByte(arg, '='); idx > 0 {
+			key := arg[:idx]
+			trimmedKey := strings.TrimLeft(key, "-")
+			if secretArgKeyRE.MatchString(trimmedKey) {
+				out[i] = key + "=<redacted:secret>"
+				continue
+			}
+			if strings.EqualFold(key, "--user") || key == "-u" {
+				val := arg[idx+1:]
+				if strings.Contains(val, ":") && !isUIDGID(val) {
+					out[i] = key + "=<redacted:secret>"
+					continue
+				}
+			}
+		}
+		trimmed := strings.TrimLeft(arg, "-")
+		if strings.HasPrefix(arg, "-") && !strings.Contains(arg, "=") {
+			if secretArgKeyRE.MatchString(trimmed) || arg == "-p" || arg == "--password" {
+				out[i] = arg
+				if i+1 < len(argv) && !strings.HasPrefix(argv[i+1], "--") {
+					out[i+1] = "<redacted:secret>"
+					i++
+				}
+				continue
+			}
+			if arg == "-u" || arg == "--user" {
+				out[i] = arg
+				if i+1 < len(argv) && strings.Contains(argv[i+1], ":") && !isUIDGID(argv[i+1]) {
+					out[i+1] = "<redacted:secret>"
+					i++
+				}
+				continue
+			}
+		}
+		out[i] = redactText(arg, includeNetwork, ids)
+	}
+	return out
 }
 
 func RedactReport(report *model.ScanReport, includeNetwork bool) *model.ScanReport {
@@ -397,7 +546,12 @@ func RedactReport(report *model.ScanReport, includeNetwork bool) *model.ScanRepo
 	for i := range report.Processes {
 		p := &report.Processes[i]
 		p.Command = redactText(p.Command, includeNetwork, ids)
-		p.Args = redactText(p.Args, includeNetwork, ids)
+		if len(p.Argv) > 0 {
+			p.Argv = redactArgv(p.Argv, includeNetwork, ids)
+			p.Args = shellJoinArgs(p.Argv)
+		} else {
+			p.Args = redactText(p.Args, includeNetwork, ids)
+		}
 		p.Cgroup = redactText(p.Cgroup, includeNetwork, ids)
 	}
 	for k, v := range report.Logs {
@@ -411,9 +565,21 @@ func RedactReport(report *model.ScanReport, includeNetwork bool) *model.ScanRepo
 	}
 	for i := range report.Findings {
 		f := &report.Findings[i]
+		f.Title = redactText(f.Title, includeNetwork, ids)
+		f.Explanation = redactText(f.Explanation, includeNetwork, ids)
 		for j := range f.Evidence {
 			f.Evidence[j] = redactText(f.Evidence[j], includeNetwork, ids)
 		}
+		for j := range f.RecommendedActions {
+			f.RecommendedActions[j] = redactText(f.RecommendedActions[j], includeNetwork, ids)
+		}
+		for j := range f.FixCommands {
+			f.FixCommands[j] = redactText(f.FixCommands[j], includeNetwork, ids)
+		}
+		for j := range f.EscalationActions {
+			f.EscalationActions[j] = redactText(f.EscalationActions[j], includeNetwork, ids)
+		}
+		f.SourceNote = redactText(f.SourceNote, includeNetwork, ids)
 	}
 	for i := range report.CollectorStatuses {
 		s := &report.CollectorStatuses[i]

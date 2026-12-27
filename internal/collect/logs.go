@@ -58,6 +58,9 @@ func CollectLogs() (map[string]string, []model.LogEvidence, model.CollectorStatu
 		kernelErrors = append(kernelErrors, "journalctl -k: no readable kernel entries for this boot")
 	}
 	kernelRead := (dmesg.OK && strings.TrimSpace(dmesg.Stdout) != "") || (kernelJournal.OK && hasEntries)
+	if dmesg.Truncated || kernelJournal.Truncated {
+		status.Errors = append(status.Errors, "kernel log output exceeded 16 MiB; later events may be missed")
+	}
 	if !kernelRead {
 		problem := "kernel log unreadable; OOM, GPU, and thermal log checks did not run"
 		if len(kernelTexts) > 0 {
@@ -69,14 +72,21 @@ func CollectLogs() (map[string]string, []model.LogEvidence, model.CollectorStatu
 	}
 
 	journal := shell.Run([]string{"journalctl", "-b", "--no-pager", "-n", "300"}, 10*time.Second)
-	if journal.Stdout != "" {
+	journalHasEntries := hasJournalEntries(journal.Stdout)
+	if journalHasEntries {
 		out["journal_tail"] = tailLines(journal.Stdout, journalTailLines)
 	}
 	if !journal.OK {
 		status.Errors = append(status.Errors, journal.Failure("journalctl"))
 	}
+	if journal.Truncated {
+		status.Errors = append(status.Errors, "journal output exceeded 16 MiB; later entries may be missed")
+	}
 
 	evidence := append(logevidence.ExtractKernel(kernelTexts), logevidence.ExtractJournal(journal.Stdout)...)
-	status.OK = len(out) > 0 || len(status.Errors) == 0
+	status.OK = kernelRead || journalHasEntries
+	if !status.OK && len(status.Errors) == 0 {
+		status.Errors = append(status.Errors, "no readable kernel or journal entries for this boot")
+	}
 	return out, evidence, status
 }

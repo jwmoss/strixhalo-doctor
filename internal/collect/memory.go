@@ -58,11 +58,15 @@ func parsePSI(text string, errors *[]string) map[string]map[string]float64 {
 }
 
 func readPSI(path string, errors *[]string) map[string]map[string]float64 {
-	text, _ := shell.ReadText(path)
+	text, ok := shell.ReadText(path)
+	if !ok {
+		// PSI is optional when the kernel is built without CONFIG_PSI.
+		return map[string]map[string]float64{}
+	}
 	psi := parsePSI(text, errors)
 	for _, scope := range []string{"some", "full"} {
 		if _, ok := psi[scope]["avg10"]; !ok {
-			*errors = append(*errors, "missing or invalid:"+path)
+			*errors = append(*errors, "missing or invalid:"+path+" "+scope+".avg10")
 		}
 	}
 	return psi

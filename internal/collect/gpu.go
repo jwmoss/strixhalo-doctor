@@ -86,6 +86,18 @@ func readUevent(path string) map[string]string {
 	return out
 }
 
+func numFromMapAny(m map[string]any, key string) (float64, bool) {
+	switch x := m[key].(type) {
+	case float64:
+		return x, true
+	case int64:
+		return float64(x), true
+	case int:
+		return float64(x), true
+	}
+	return 0, false
+}
+
 func gfxTargetVersion(v int64) string {
 	if v <= 0 {
 		return ""
@@ -93,7 +105,7 @@ func gfxTargetVersion(v int64) string {
 	major := v / 10000
 	minor := (v / 100) % 100
 	stepping := v % 100
-	return fmt.Sprintf("gfx%d%d%d", major, minor, stepping)
+	return fmt.Sprintf("gfx%d%x%x", major, minor, stepping)
 }
 
 func activeDPMClock(text string) (float64, bool) {
@@ -365,7 +377,7 @@ func CollectGPU(sampleSeconds int) (map[string]any, []model.MetricSample, model.
 		if uevent["DRIVER"] != "amdgpu" {
 			continue
 		}
-		pciID := uevent["PCI_ID"]
+		pciID := strings.ToLower(uevent["PCI_ID"])
 		info := map[string]any{
 			"card":               filepath.Base(cardDir),
 			"pci_slot":           uevent["PCI_SLOT_NAME"],
@@ -484,14 +496,30 @@ func CollectGPU(sampleSeconds int) (map[string]any, []model.MetricSample, model.
 	if len(kfd) > 0 {
 		out["amdgpu"] = kfd
 	}
+	renderNode := "/dev/dri/renderD128"
+	if minor, ok := numFromMapAny(kfd, "drm_render_minor"); ok && minor > 0 {
+		renderNode = fmt.Sprintf("/dev/dri/renderD%d", int64(minor))
+	}
+	cardNode := "/dev/dri/card0"
+	if len(devices) > 0 {
+		cardNode = "/dev/dri/" + filepath.Base(devices[0].cardDir)
+	}
+	out["render_node"] = renderNode
+	out["card_node"] = cardNode
 	out["npu"] = collectNPU()
 	devs := map[string]any{}
-	for _, path := range []string{"/dev/kfd", "/dev/dri/renderD128", "/dev/dri/card0", "/dev/accel/accel0"} {
+	seenDevs := map[string]bool{}
+	for _, path := range []string{"/dev/kfd", renderNode, cardNode, "/dev/accel/accel0"} {
+		if seenDevs[path] {
+			continue
+		}
+		seenDevs[path] = true
 		devs[path] = deviceAccess(path)
 	}
 	out["devices"] = devs
 	out["thermal_zones"] = collectThermalZones()
 
+	sampleErrors := []string{}
 	for i := 0; i < sampleSeconds; i++ {
 		if i > 0 {
 			time.Sleep(time.Second)
@@ -499,7 +527,7 @@ func CollectGPU(sampleSeconds int) (map[string]any, []model.MetricSample, model.
 		sample := readGPUSample(devices[0])
 		samples = append(samples, sample)
 		if !completeSample(sample) {
-			status.Errors = append(status.Errors, fmt.Sprintf("sysfs sample %d: missing or invalid utilization, power, clock, or temperature", i+1))
+			sampleErrors = append(sampleErrors, fmt.Sprintf("sysfs sample %d: missing or invalid utilization, power, clock, or temperature", i+1))
 		}
 	}
 	if peak := peakSample(samples); peak != nil {
@@ -535,9 +563,17 @@ func CollectGPU(sampleSeconds int) (map[string]any, []model.MetricSample, model.
 			break
 		}
 	}
-	status.OK = anyComplete
-	if !anyComplete && len(status.Errors) == 0 {
-		status.Errors = append(status.Errors, "GPU sampling produced no complete sample")
+	if anyComplete {
+		status.OK = true
+		if len(sampleErrors) > 0 {
+			out["partial_samples"] = len(sampleErrors)
+		}
+	} else {
+		status.OK = false
+		status.Errors = append(status.Errors, sampleErrors...)
+		if len(status.Errors) == 0 {
+			status.Errors = append(status.Errors, "GPU sampling produced no complete sample")
+		}
 	}
 	return out, samples, status
 }

@@ -44,17 +44,18 @@ func CollectNetwork() (map[string]any, model.CollectorStatus) {
 		if target, err := os.Readlink(driverLink); err == nil {
 			entry["driver"] = filepath.Base(target)
 		}
+		wireless := false
 		if _, err := os.Stat(filepath.Join(path, "wireless")); err == nil {
-			entry["wireless"] = true
+			wireless = true
 		}
-		if entry["operstate"] == "up" {
-			if _, hasSpeed := entry["speed_mbps"]; !hasSpeed {
-				if _, wireless := entry["wireless"]; !wireless {
-					if driver, ok := entry["driver"].(string); ok && driver != "" {
-						status.Errors = append(status.Errors, name+": link speed unavailable for active physical interface")
-					}
-				}
-			}
+		if _, err := os.Lstat(filepath.Join(path, "phy80211")); err == nil {
+			wireless = true
+		}
+		if uevent, ok := shell.ReadText(filepath.Join(path, "uevent")); ok && strings.Contains(uevent, "DEVTYPE=wlan") {
+			wireless = true
+		}
+		if wireless {
+			entry["wireless"] = true
 		}
 		interfaces = append(interfaces, entry)
 	}

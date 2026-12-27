@@ -1,12 +1,14 @@
 package collect
 
 import (
+	"errors"
 	"os"
 	"path/filepath"
 	"regexp"
 	"sort"
 	"strconv"
 	"strings"
+	"syscall"
 
 	"github.com/jwmoss/strixhalo-doctor/internal/model"
 	"github.com/jwmoss/strixhalo-doctor/internal/shell"
@@ -285,12 +287,13 @@ type procEntry struct {
 	backend    string
 }
 
-func readProc(pid int, memTotalKB int64) (*procEntry, bool) {
+func readProc(pid int, memTotalKB int64) (*procEntry, error) {
 	dir := filepath.Join("/proc", strconv.Itoa(pid))
-	statusText, ok := shell.ReadText(filepath.Join(dir, "status"))
-	if !ok {
-		return nil, false
+	statusBytes, err := os.ReadFile(filepath.Join(dir, "status"))
+	if err != nil {
+		return nil, err
 	}
+	statusText := string(statusBytes)
 	comm := ""
 	state := ""
 	ppid := 0
@@ -320,7 +323,7 @@ func readProc(pid int, memTotalKB int64) (*procEntry, bool) {
 		}
 	}
 	if strings.HasPrefix(state, "Z") {
-		return nil, true
+		return nil, nil
 	}
 	cmdline, _ := os.ReadFile(filepath.Join(dir, "cmdline"))
 	rawArgs := strings.Split(string(cmdline), "\x00")
@@ -344,7 +347,7 @@ func readProc(pid int, memTotalKB int64) (*procEntry, bool) {
 		pct := float64(rssKB) / float64(memTotalKB) * 100.0
 		entry.memPercent = &pct
 	}
-	return entry, true
+	return entry, nil
 }
 
 func CollectProcesses() ([]model.ProcessInfo, model.CollectorStatus) {
@@ -372,9 +375,14 @@ func CollectProcesses() ([]model.ProcessInfo, model.CollectorStatus) {
 		if err != nil || pid <= 0 {
 			continue
 		}
-		entry, readable := readProc(pid, memTotalKB)
-		if !readable {
-			denied++
+		entry, err := readProc(pid, memTotalKB)
+		if err != nil {
+			if errors.Is(err, os.ErrNotExist) || errors.Is(err, syscall.ESRCH) {
+				continue
+			}
+			if errors.Is(err, os.ErrPermission) {
+				denied++
+			}
 			continue
 		}
 		if entry != nil {
@@ -439,6 +447,7 @@ func CollectProcesses() ([]model.ProcessInfo, model.CollectorStatus) {
 			PPID:       &ppid,
 			Command:    p.comm,
 			Args:       shellJoin(p.argv),
+			Argv:       append([]string{}, p.argv...),
 			RSSKB:      &rss,
 			MemPercent: p.memPercent,
 			Cgroup:     p.cgroup,

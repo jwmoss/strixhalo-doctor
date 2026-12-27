@@ -10,12 +10,41 @@ import (
 	"time"
 )
 
+const maxCaptureBytes = 16 * 1024 * 1024
+
+type limitedBuffer struct {
+	buf       bytes.Buffer
+	max       int
+	truncated bool
+}
+
+func (b *limitedBuffer) Write(p []byte) (int, error) {
+	if b.max <= 0 {
+		b.max = maxCaptureBytes
+	}
+	remaining := b.max - b.buf.Len()
+	if remaining <= 0 {
+		if len(p) > 0 {
+			b.truncated = true
+		}
+		return len(p), nil
+	}
+	if len(p) > remaining {
+		b.buf.Write(p[:remaining])
+		b.truncated = true
+		return len(p), nil
+	}
+	b.buf.Write(p)
+	return len(p), nil
+}
+
 type Result struct {
 	OK         bool
 	Stdout     string
 	Stderr     string
 	Error      string
 	ReturnCode *int
+	Truncated  bool
 }
 
 func (r Result) Failure(name string) string {
@@ -43,16 +72,17 @@ func Run(args []string, timeout time.Duration) Result {
 	ctx, cancel := context.WithTimeout(context.Background(), timeout)
 	defer cancel()
 	cmd := exec.CommandContext(ctx, path, args[1:]...)
-	var stdout, stderr bytes.Buffer
-	cmd.Stdout = &stdout
-	cmd.Stderr = &stderr
+	stdout := &limitedBuffer{}
+	stderr := &limitedBuffer{}
+	cmd.Stdout = stdout
+	cmd.Stderr = stderr
 	cmd.WaitDelay = time.Second
 	err = cmd.Run()
 	rc := 0
 	if cmd.ProcessState != nil {
 		rc = cmd.ProcessState.ExitCode()
 	}
-	res := Result{Stdout: stdout.String(), Stderr: stderr.String(), ReturnCode: &rc}
+	res := Result{Stdout: stdout.buf.String(), Stderr: stderr.buf.String(), ReturnCode: &rc, Truncated: stdout.truncated || stderr.truncated}
 	if ctx.Err() == context.DeadlineExceeded {
 		res.Error = "timeout"
 		res.OK = false
@@ -89,16 +119,17 @@ func RunEnv(args []string, timeout time.Duration, env []string, cwd string) Resu
 	if cwd != "" {
 		cmd.Dir = cwd
 	}
-	var stdout, stderr bytes.Buffer
-	cmd.Stdout = &stdout
-	cmd.Stderr = &stderr
+	stdout := &limitedBuffer{}
+	stderr := &limitedBuffer{}
+	cmd.Stdout = stdout
+	cmd.Stderr = stderr
 	cmd.WaitDelay = time.Second
 	err = cmd.Run()
 	rc := 0
 	if cmd.ProcessState != nil {
 		rc = cmd.ProcessState.ExitCode()
 	}
-	res := Result{Stdout: stdout.String(), Stderr: stderr.String(), ReturnCode: &rc}
+	res := Result{Stdout: stdout.buf.String(), Stderr: stderr.buf.String(), ReturnCode: &rc, Truncated: stdout.truncated || stderr.truncated}
 	if ctx.Err() == context.DeadlineExceeded {
 		res.Error = "timeout"
 		return res

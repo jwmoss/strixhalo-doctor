@@ -30,6 +30,7 @@ type ProcessInfo struct {
 	PPID            *int     `json:"ppid"`
 	Command         string   `json:"command"`
 	Args            string   `json:"args"`
+	Argv            []string `json:"argv,omitempty"`
 	RSSKB           *int64   `json:"rss_kb"`
 	CPUPercent      *float64 `json:"cpu_percent"`
 	MemPercent      *float64 `json:"mem_percent"`
