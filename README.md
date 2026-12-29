@@ -1,6 +1,6 @@
 # Strix Halo Doctor
 
-Local diagnostic CLI for AMD Strix Halo (Ryzen AI Max, gfx1151). It collects system, GPU, unified memory, ROCm, container, process, network, and kernel log signals, applies Strix Halo-specific rules, and prints a short answer: **what is wrong, why, and what to try next.**
+Similar to [spark-doctor](https://github.com/joeynyc/spark-doctor), this is a local diagnostic CLI for AMD Strix Halo (Ryzen AI Max, gfx1151). It collects system, GPU, unified memory, ROCm, container, process, network, and kernel log signals, applies Strix Halo-specific rules, and prints a short answer: **what is wrong, why, and what to try next.**
 
 Read-only. No dashboard. No auto-fixes. No telemetry. No network calls.
 
