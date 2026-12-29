@@ -12,7 +12,24 @@ Strix Halo is a unified-memory APU. The CPU and GPU share one RAM pool, the GPU 
 
 Strix Halo Doctor collects those signals in one command and reports the likely cause with evidence.
 
-## Build
+## Nix and NixOS
+
+On `x86_64-linux`, enable `nix-command` and `flakes`. Run a scan without installing Go or saving a report:
+
+```bash
+nix run github:jwmoss/strixhalo-doctor -- scan --no-save
+```
+
+To build and check a local checkout:
+
+```bash
+nix build
+./result/bin/strixhalo-doctor self-test
+```
+
+The package uses your shell's `PATH` for optional tools such as `rocminfo`, Podman, and Docker. It does not install drivers or runtimes. Use `--python /path/to/python` to check the Python environment that runs your model.
+
+## Build with Go
 
 Requires Go 1.24 or newer.
 
